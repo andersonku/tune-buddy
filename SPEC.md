@@ -120,3 +120,68 @@ Screens:
   on activate. Registered from app.js only when `'serviceWorker' in navigator` and not on localhost
   with `?nosw`.
 - All paths relative so it works from a GitHub Pages subpath.
+
+## Part 2: little tunes (phrase mode) and grown-up details
+
+A second mode where the child sings a short tune (3 to 5 notes) in a major key, one note
+at a time. Single-note mode stays exactly as it is and remains the default.
+
+### src/audio/phrases.js (pure, runs in node; audio owner)
+- `MAJOR_SCALE = [0, 2, 4, 5, 7, 9, 11]`
+- `SOLFEGE = ['do', 're', 'mi', 'fa', 'sol', 'la', 'ti']`
+- `degreeToMidi(tonicMidi, degree): number` degree 0 = do; 7 = do an octave up; -1 = ti below.
+- `solfegeFor(degree): string` wraps by octave (-1 -> 'ti', 7 -> 'do').
+- `keyName(tonicMidi): string` display name of the major key using the usual spelling:
+  C, D♭, D, E♭, E, F, G♭ (or F♯, pick one), G, A♭, A, B♭, B. Returns e.g. "E♭".
+- `PATTERNS`: array of `{ degrees: number[], level: 1 | 2 | 3 }`, about 20 hand-picked
+  kid-friendly shapes. Level 1: 3 notes, steps only (do-re-do, mi-re-do, do-re-mi, sol-mi-do is
+  level 2 because of the skip). Level 2: 3 to 4 notes with one skip of a third. Level 3:
+  4 to 5 notes, small skips, may use sol-la-sol, mi-sol-la-sol-mi style shapes. Every
+  pattern starts on do, mi or sol, and leaps are at most a fifth.
+- `pickTunes(count = 6, { range = RANGES.kid, rng = Math.random } = {}): Array<{ keyName, tonic, notes: number[], degrees: number[] }>`
+  One random major key for the whole round, chosen so every pattern used fits in `range`.
+  Difficulty ramps: first two tunes level 1, next two level 2, last two level 3 (for other
+  counts, split into thirds). No two consecutive tunes identical. Deterministic with `rng`.
+
+### src/audio/tone.js addition
+- `playPhrase(midis: number[], { noteDuration = 0.6, gap = 0.08, onNote } = {}): { stop(): void, done: Promise<void> }`
+  Plays the notes in sequence with the same soft tone. `onNote(index)` is called as each
+  note starts (timer synced to AudioContext time) so the UI can light up chips. Starting
+  any new playback (playNote/playPhrase) stops the old one. `done` resolves after the last
+  note's release or on stop.
+
+### src/audio/pitch.js addition
+- Frames gain `rawFreq: number|null`, the unsmoothed detection for this frame (null when
+  gated by rms or clarity). `freq` keeps its current meaning (median-smoothed).
+
+### src/game.js changes (UI owner)
+- `createGame({ notes, tunes, holdMs, toleranceCents })`. Pass either `notes` (single mode,
+  unchanged behaviour) or `tunes` (array of `{ notes: number[], ... }`). Internally both
+  become items with a `notes` array.
+- Tune mode: each note in a tune needs a shorter hold (`noteHoldMs`, default 700). Passing
+  a note advances `current.noteIndex`; the phase stays `listening` and `update()` returns
+  `'note'` for that frame. After the last note the item is `success`.
+- `current` gains `notes`, `noteIndex`, and `midi` = the current target note.
+- Stars per tune: 3 if finished within 5 s per note on average, 2 within 12 s per note,
+  else 1; 0 if skipped. Single-note thresholds unchanged.
+
+### UI (UI owner)
+- Welcome: a mode picker "One note" / "Little tunes" (persisted with the other settings).
+  Tunes mode is 6 tunes per round; stars out of 18.
+- Tune screen layout (reuse the sing screen; add elements, don't fork it):
+  small key label "in E♭ major" at the top (hidden when note names are off),
+  the play button replays the whole tune, a line "Sing the tune · note 2 of 4",
+  a row of round chips, one per note, showing the letter (or solfège when names are off):
+  done chips turn green with a tick, the current chip is filled dark and slightly bigger,
+  future chips are pale. Tapping a chip plays that one note.
+  Flow: play the tune with chips lighting up in time (onNote), then listen for note 1.
+  The buddy, arrow, cents meter and hold ring work on the current note exactly as in
+  single mode. On each passed note: small pop on the chip plus a soft single ping
+  (reuse playNote of that note at low duration, or a tiny chime), then the next note.
+  Buttons: "Hear the tune" and "Skip".
+- Grown-up details panel (both modes): a small monospace card under the stage with
+  `target` (e.g. "C4 · 261.6 Hz"), `you` (smoothed Hz, or "silent"), `raw` (rawFreq Hz),
+  `Δ` (cents, signed, 0 decimals), `mic` (rms as a 0 to 100 level bar plus number).
+  Off by default. Turned on by a settings switch "Show details for grown-ups" (persisted)
+  or `?debug` in the URL. Updates at most once per animation frame.
+- `?demo` must also work in tunes mode (the fake singer follows `game.current.midi`).

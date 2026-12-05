@@ -3,14 +3,24 @@
 
 import { unlockAudio } from './audio/context.js';
 import { NOTE_NAMES, RANGES, centsOff, midiToFreq, noteName, pickNotes } from './audio/notes.js';
-import { playNote, playChime, stopAll } from './audio/tone.js';
+import { playNote, playPhrase, playChime, stopAll } from './audio/tone.js';
 import { startListening } from './audio/pitch.js';
-import { createGame, TOLERANCE } from './game.js';
+import { pickTunes, solfegeFor } from './audio/phrases.js';
+import { createGame, TOLERANCE, NOTE_HOLD_MS } from './game.js';
 
 const NOTES_PER_GAME = 10;
+const TUNES_PER_GAME = 6;
+const MODES = ['notes', 'tunes'];
 const HOLD_MS = 1200;
 const TONE_SECONDS = 1.5;
+const CHIP_TONE_SECONDS = 1;
+const PING_SECONDS = 0.25; // soft ping when a tune note is passed
+// playPhrase defaults (noteDuration 0.6 s + gap 0.08 s); only used to bound the mic gate.
+const PHRASE_STEP_MS = 680;
+const RELEASE_MS = 500; // a note's natural tail after its duration
 const ECHO_GUARD_MS = 150; // ignore the mic this long after the tone ends
+const NOTE_CHEER_MS = 900; // "Yes! Next note" after a tune note is passed (covers the ping)
+const CHIP_POP_MS = 450;
 const SUCCESS_MS = 1200;
 const SILENT_AFTER_MS = 300; // show the sleepy face after this long without pitch
 const BUDDY_TRAVEL = 0.32; // how far the buddy moves up/down, as a share of its size
@@ -21,6 +31,7 @@ const SETTINGS_KEY = 'tuneBuddy.settings.v1';
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.has('demo');
+const DEBUG = params.has('debug');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 const $ = (id) => document.getElementById(id);
@@ -68,12 +79,36 @@ const el = {
   sheetDone: $('btn-sheet-done'),
   setPhones: $('set-phones'),
   setNames: $('set-names'),
+  setDetails: $('set-details'),
+  setDetailsHint: $('set-details-hint'),
+  hear: $('btn-hear'),
+  prompt: document.querySelector('.prompt'),
+  tuneKey: $('tune-key'),
+  tuneKeyName: $('tune-key-name'),
+  tune: $('tune'),
+  tuneLine: $('tune-line'),
+  chips: $('chips'),
+  details: $('details'),
+  dTarget: $('d-target'),
+  dYou: $('d-you'),
+  dRaw: $('d-raw'),
+  dDelta: $('d-delta'),
+  dMic: $('d-mic'),
+  dMicBar: $('d-mic-bar'),
 };
 
 // ---------- settings (persisted) ----------
 
-const settings = { range: 'kid', difficulty: 'normal', headphones: false, showNames: true };
+const settings = {
+  range: 'kid',
+  difficulty: 'normal',
+  headphones: false,
+  showNames: true,
+  mode: 'notes', // 'notes' | 'tunes'
+  details: false, // grown-up details panel
+};
 
+// Saved settings from before part 2 have no mode/details: the defaults above apply.
 function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
@@ -81,6 +116,8 @@ function loadSettings() {
     if (saved.difficulty in TOLERANCE) settings.difficulty = saved.difficulty;
     if (typeof saved.headphones === 'boolean') settings.headphones = saved.headphones;
     if (typeof saved.showNames === 'boolean') settings.showNames = saved.showNames;
+    if (MODES.includes(saved.mode)) settings.mode = saved.mode;
+    if (typeof saved.details === 'boolean') settings.details = saved.details;
   } catch {
     /* private mode or bad JSON: defaults are fine */
   }
@@ -99,8 +136,9 @@ function saveSettings() {
 const state = {
   screen: 'welcome',
   game: null,
+  tunes: null, // tune mode: the round from pickTunes (key names, degrees)
   mic: null, // { stop() } from startListening
-  tone: null, // { stop(), done } from playNote
+  tone: null, // { stop(), done } from playNote / playPhrase
   toneToken: 0,
   toneBusy: false, // speaker tone is sounding (only matters without headphones)
   toneEndsBy: 0, // fallback in case tone.done never settles
@@ -113,8 +151,13 @@ const state = {
   cents: null, // latest raw cents (null = no pitch)
   shownCents: null, // smoothed for drawing
   lastPitchAt: 0,
+  noteCheerUntil: 0, // tune mode: brief cheer after a note is passed
+  frame: null, // latest mic frame, for the details panel
   rafId: 0,
 };
+
+const isTunes = () => !!state.game && state.game.mode === 'tunes';
+const detailsOn = () => DEBUG || settings.details;
 
 // ---------- buddy character ----------
 
@@ -140,6 +183,7 @@ function show(name) {
 function goHome() {
   stopEverything();
   state.game = null;
+  state.tunes = null;
   syncWelcomeForm();
   show('welcome');
 }
@@ -157,7 +201,7 @@ function stopEverything() {
 
 // ---------- mic ----------
 
-const listen = DEMO ? createDemoListener(() => currentTargetMidi()) : startListening;
+const listen = DEMO ? createDemoListener(() => currentTarget()) : startListening;
 
 async function ensureMic() {
   if (state.mic) return;
@@ -208,15 +252,46 @@ function stopTone() {
   state.tone = null;
   stopAll();
   el.play.classList.remove('is-playing');
+  el.hear.classList.remove('is-playing');
+  lightChip(-1);
 }
 
+// Gate the mic while a (non-sustained) sound plays: until it is done, plus ECHO_GUARD_MS.
+// `ms` is how long the sound should last; it bounds the gate if `done` never settles.
+// Headphones mode needs no gate (hearingTone ignores these fields then).
+function trackTone(handle, ms, { button = null, onDone = null } = {}) {
+  const token = state.toneToken;
+  const now = performance.now();
+  state.tone = handle;
+  state.toneBusy = true;
+  state.toneEndsBy = now + ms + 800;
+  state.ignoreUntil = now + ms + ECHO_GUARD_MS;
+  if (button) button.classList.add('is-playing');
+  Promise.resolve(handle && handle.done)
+    .catch(() => {})
+    .then(() => {
+      if (token !== state.toneToken) return; // a newer sound took over
+      state.toneBusy = false;
+      state.ignoreUntil = performance.now() + ECHO_GUARD_MS;
+      state.tone = null;
+      if (button) button.classList.remove('is-playing');
+      if (onDone) onDone();
+      scheduleRender();
+    });
+  scheduleRender();
+}
+
+// Play the prompt: the note (single mode) or the whole tune (tune mode).
 function playPrompt() {
   const game = state.game;
   if (!game) return;
+  if (game.mode === 'tunes') {
+    playTune();
+    return;
+  }
   const { midi } = game.current;
   if (midi == null) return;
   stopTone();
-  const token = state.toneToken;
   const sustain = settings.headphones;
   state.cents = null; // forget pitch heard before the replay
   let handle;
@@ -226,27 +301,59 @@ function playPrompt() {
     console.warn('Tune Buddy could not play the note', err);
     return;
   }
-  state.tone = handle;
   if (sustain) {
+    state.tone = handle;
     el.play.classList.add('is-playing');
     return;
   }
-  const now = performance.now();
-  state.toneBusy = true;
-  state.toneEndsBy = now + TONE_SECONDS * 1000 + 800;
-  state.ignoreUntil = now + TONE_SECONDS * 1000 + ECHO_GUARD_MS;
-  el.play.classList.add('is-playing');
-  Promise.resolve(handle && handle.done)
-    .catch(() => {})
-    .then(() => {
-      if (token !== state.toneToken) return; // a newer note took over
-      state.toneBusy = false;
-      state.ignoreUntil = performance.now() + ECHO_GUARD_MS;
-      state.tone = null;
-      el.play.classList.remove('is-playing');
-      scheduleRender();
+  trackTone(handle, TONE_SECONDS * 1000, { button: el.play });
+}
+
+// Tune mode: play the whole tune, lighting each chip as its note starts. Never sustained.
+function playTune() {
+  const { notes } = state.game.current;
+  if (!notes.length) return;
+  stopTone();
+  const token = state.toneToken;
+  state.cents = null;
+  let handle;
+  try {
+    handle = playPhrase(notes, {
+      onNote: (i) => {
+        if (token === state.toneToken) lightChip(i);
+      },
     });
-  scheduleRender();
+  } catch (err) {
+    console.warn('Tune Buddy could not play the tune', err);
+    return;
+  }
+  el.hear.classList.add('is-playing');
+  trackTone(handle, notes.length * PHRASE_STEP_MS + RELEASE_MS, {
+    button: el.play,
+    onDone: () => {
+      el.hear.classList.remove('is-playing');
+      lightChip(-1);
+    },
+  });
+}
+
+// Tune mode: tap a chip to hear just that note.
+function playChipNote(i) {
+  const game = state.game;
+  if (!game || state.busy || state.paused) return;
+  const midi = game.current.notes[i];
+  if (midi == null) return;
+  stopTone();
+  state.cents = null;
+  let handle;
+  try {
+    handle = playNote(midi, { duration: CHIP_TONE_SECONDS });
+  } catch (err) {
+    console.warn('Tune Buddy could not play the note', err);
+    return;
+  }
+  lightChip(i);
+  trackTone(handle, CHIP_TONE_SECONDS * 1000 + RELEASE_MS, { onDone: () => lightChip(-1) });
 }
 
 function hearingTone(now) {
@@ -257,21 +364,36 @@ function hearingTone(now) {
 // ---------- game flow ----------
 
 function newGame() {
-  const notes = pickNotes(NOTES_PER_GAME, { range: RANGES[settings.range] || RANGES.kid });
-  state.game = createGame({
-    notes,
-    holdMs: HOLD_MS,
-    toleranceCents: TOLERANCE[settings.difficulty] ?? TOLERANCE.normal,
-  });
-  buildDots(notes.length);
+  const range = RANGES[settings.range] || RANGES.kid;
+  const toleranceCents = TOLERANCE[settings.difficulty] ?? TOLERANCE.normal;
+  if (settings.mode === 'tunes') {
+    state.tunes = pickTunes(TUNES_PER_GAME, { range });
+    state.game = createGame({ tunes: state.tunes, noteHoldMs: NOTE_HOLD_MS, toleranceCents });
+  } else {
+    state.tunes = null;
+    const notes = pickNotes(NOTES_PER_GAME, { range });
+    state.game = createGame({ notes, holdMs: HOLD_MS, toleranceCents });
+  }
+  const tunes = isTunes();
+  el.screens.sing.classList.toggle('is-tunes', tunes);
+  el.prompt.hidden = tunes;
+  el.tune.hidden = !tunes;
+  el.tuneKey.hidden = !tunes || !settings.showNames;
+  el.hear.hidden = !tunes;
+  el.phones.hidden = tunes; // headphones stays in settings; tunes never sustain a note
+  el.play.setAttribute('aria-label', tunes ? 'Hear the tune' : 'Hear it again');
+  buildDots(state.game.length);
 }
 
+// Start the current item: a note (single mode) or a tune (tune mode).
 function beginNote() {
   state.busy = false;
   state.cents = null;
   state.shownCents = null;
   state.lastPitchAt = 0;
+  state.noteCheerUntil = 0;
   el.success.hidden = true;
+  if (isTunes()) buildChips();
   renderPrompt();
   renderTop();
   playPrompt();
@@ -280,15 +402,22 @@ function beginNote() {
   scheduleRender();
 }
 
-function currentTargetMidi() {
+// What the demo singer should aim at: { index, midi }, or null between notes.
+function currentTarget() {
   const game = state.game;
   if (!game || state.screen !== 'sing' || state.busy) return null;
-  return game.current.midi;
+  const { index, midi } = game.current;
+  return midi == null ? null : { index, midi };
 }
 
 function onFrame(frame) {
   const game = state.game;
-  if (!game || state.screen !== 'sing' || state.busy || state.paused || state.sheetOpen) return;
+  if (!game || state.screen !== 'sing') return;
+  state.frame = frame;
+  if (state.busy || state.paused || state.sheetOpen) {
+    if (detailsOn()) scheduleRender();
+    return;
+  }
   const now = performance.now();
   if (hearingTone(now)) {
     scheduleRender();
@@ -302,8 +431,26 @@ function onFrame(frame) {
   state.cents = cents;
   if (cents !== null) state.lastPitchAt = now;
   const after = game.update(frame, cents, now);
-  if (after.phase === 'success') onSuccess(after);
+  if (after === 'note') onTuneNote(cur.noteIndex);
+  else if (after.phase === 'success') onSuccess(after);
   scheduleRender();
+}
+
+// Tune mode: note `passed` was held long enough and the game moved on to the next one.
+function onTuneNote(passed) {
+  const midi = state.game.current.notes[passed];
+  state.cents = null; // that pitch was for the old note
+  state.shownCents = null;
+  state.lastPitchAt = 0;
+  state.noteCheerUntil = performance.now() + NOTE_CHEER_MS;
+  renderPrompt();
+  popChip(passed);
+  stopTone();
+  try {
+    trackTone(playNote(midi, { duration: PING_SECONDS }), PING_SECONDS * 1000 + RELEASE_MS);
+  } catch (err) {
+    console.warn('Tune Buddy could not play the ping', err);
+  }
 }
 
 function onSuccess(cur) {
@@ -311,6 +458,10 @@ function onSuccess(cur) {
   stopTone();
   playChime('success');
   renderTop();
+  if (isTunes()) {
+    renderChips();
+    popChip(cur.noteIndex);
+  }
   showSuccess(cur.stars);
   state.successTimer = setTimeout(advance, SUCCESS_MS);
 }
@@ -429,6 +580,22 @@ function syncSheet() {
   });
   el.setPhones.checked = settings.headphones;
   el.setNames.checked = settings.showNames;
+  el.setDetails.checked = detailsOn();
+  el.setDetails.disabled = DEBUG;
+  el.setDetailsHint.textContent = DEBUG
+    ? 'On because the address has ?debug'
+    : 'Target, pitch in Hz, cents and mic level';
+}
+
+function setDetails(on) {
+  settings.details = on;
+  saveSettings();
+  syncDetailsUi();
+  scheduleRender();
+}
+
+function syncDetailsUi() {
+  el.details.hidden = !detailsOn();
 }
 
 function setDifficulty(value) {
@@ -447,7 +614,12 @@ function setHeadphones(on) {
   if (state.screen !== 'sing' || !state.game || state.busy || state.paused) return;
   const cur = state.game.current;
   if (cur.phase !== 'ready' && cur.phase !== 'listening') return;
-  if (on) {
+  if (isTunes()) {
+    // Tunes never sustain a note: headphones only decides whether the mic is gated.
+    // A tune or note already playing keeps its gate (trackTone always sets it).
+    if (on) state.game.listen(performance.now());
+    else if (!state.toneBusy) state.ignoreUntil = performance.now() + ECHO_GUARD_MS;
+  } else if (on) {
     playPrompt(); // keep the note going while they sing
     state.game.listen(performance.now());
   } else {
@@ -469,15 +641,21 @@ function syncWelcomeForm() {
   document.querySelectorAll('#welcome-form input[name="difficulty"]').forEach((input) => {
     input.checked = input.value === settings.difficulty;
   });
+  document.querySelectorAll('#welcome-form input[name="mode"]').forEach((input) => {
+    input.checked = input.value === settings.mode;
+  });
 }
 
 // ---------- rendering ----------
 
+// At most one render per animation frame. The success overlay owns the stage while busy.
 function scheduleRender() {
   if (state.rafId) return;
   state.rafId = requestAnimationFrame(() => {
     state.rafId = 0;
-    if (state.screen === 'sing') renderSing();
+    if (state.screen !== 'sing') return;
+    if (!state.busy) renderSing();
+    renderDetails();
   });
 }
 
@@ -485,7 +663,35 @@ function letterOf(midi) {
   return NOTE_NAMES[((midi % 12) + 12) % 12];
 }
 
+const SHARP_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+const FLAT_NAMES = ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'G♭', 'G', 'A♭', 'A', 'B♭', 'B'];
+
+// Letter name spelled for the key: flats in F and the flat keys, sharps otherwise.
+function spellIn(midi, key) {
+  const flats = key === 'F' || /^[A-G][♭b]/.test(key || '');
+  return (flats ? FLAT_NAMES : SHARP_NAMES)[((midi % 12) + 12) % 12];
+}
+
+// "E♭" -> ['E', <span class="acc">♭</span>], so the sign renders small, upright and tight
+// against the letter instead of as a wide italic serif glyph.
+function letterNodes(letter) {
+  if (letter.length < 2) return [letter];
+  const acc = document.createElement('span');
+  acc.className = 'acc';
+  acc.textContent = letter.slice(1);
+  return [letter[0], acc];
+}
+
+function currentTune() {
+  const game = state.game;
+  return game && state.tunes ? state.tunes[game.current.index] || null : null;
+}
+
 function renderPrompt() {
+  if (isTunes()) {
+    renderTunePrompt();
+    return;
+  }
   const midi = state.game.current.midi;
   const letter = letterOf(midi);
   const solfege = SOLFEGE[letter];
@@ -500,6 +706,126 @@ function renderPrompt() {
     el.promptSolfege.hidden = true;
     prompt.classList.add('is-nameless');
   }
+}
+
+// ---------- tune mode: key label, "note 2 of 4" line and note chips ----------
+
+function renderTunePrompt() {
+  const tune = currentTune();
+  if (!tune) return;
+  const cur = state.game.current;
+  const count = cur.notes.length;
+  el.tuneKey.hidden = !settings.showNames;
+  el.tuneKeyName.textContent = tune.keyName;
+  el.tuneLine.textContent = `Sing the tune · note ${Math.min(cur.noteIndex + 1, count)} of ${count}`;
+  renderChips();
+}
+
+function buildChips() {
+  const { notes } = state.game.current;
+  const items = notes.map((_, i) => {
+    const li = document.createElement('li');
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip';
+    const name = document.createElement('span');
+    name.className = 'chip-name';
+    const tick = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    tick.setAttribute('viewBox', '0 0 24 24');
+    tick.setAttribute('class', 'chip-tick');
+    tick.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M5 12.5l4.5 4.5L19 7.5');
+    tick.append(path);
+    chip.append(name, tick);
+    chip.addEventListener('click', () => playChipNote(i));
+    li.append(chip);
+    return li;
+  });
+  el.chips.replaceChildren(...items);
+}
+
+function renderChips() {
+  const tune = currentTune();
+  if (!tune) return;
+  const cur = state.game.current;
+  const allDone = cur.phase === 'success';
+  [...el.chips.children].forEach((li, i) => {
+    const chip = li.firstElementChild;
+    const midi = cur.notes[i];
+    const letter = spellIn(midi, tune.keyName);
+    const degree = tune.degrees ? tune.degrees[i] : undefined;
+    const solfege = degree == null ? '' : solfegeFor(degree);
+    const done = allDone || i < cur.noteIndex;
+    const current = !allDone && cur.phase !== 'skipped' && i === cur.noteIndex;
+    chip.classList.toggle('is-done', done);
+    chip.classList.toggle('is-current', current);
+    chip.classList.toggle('is-solfege', !settings.showNames);
+    chip.firstElementChild.replaceChildren(...(settings.showNames ? letterNodes(letter) : [solfege || '♪']));
+    const said = settings.showNames ? letter.replace('♯', ' sharp').replace('♭', ' flat') : solfege;
+    chip.setAttribute(
+      'aria-label',
+      `Note ${i + 1}${said ? `, ${said}` : ''}${done ? ', done' : current ? ', sing this one' : ''}. Tap to hear it.`,
+    );
+  });
+}
+
+// Light the chip whose note is sounding (-1 = none).
+function lightChip(index) {
+  [...el.chips.children].forEach((li, i) => li.firstElementChild.classList.toggle('is-lit', i === index));
+}
+
+function popChip(index) {
+  const li = el.chips.children[index];
+  if (!li) return;
+  const chip = li.firstElementChild;
+  chip.classList.remove('is-pop');
+  void chip.offsetWidth; // restart the animation
+  chip.classList.add('is-pop');
+  setTimeout(() => chip.classList.remove('is-pop'), CHIP_POP_MS);
+}
+
+// ---------- grown-up details panel ----------
+
+function hz(freq) {
+  return `${freq.toFixed(1)} Hz`;
+}
+
+function signedCents(cents) {
+  const r = Math.round(cents);
+  return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r)}¢`;
+}
+
+// rms to a 0..100 level on a 60 dB scale (rms 0.001 -> 0, 0.01 -> 33, 0.1 -> 67, 1 -> 100).
+function micLevel(rms) {
+  if (!(rms > 0)) return 0;
+  return Math.round(clamp(((20 * Math.log10(rms) + 60) / 60) * 100, 0, 100));
+}
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+// Note name with octave, spelled for the tune's key in tune mode (e.g. "E♭4").
+function targetName(midi) {
+  const tune = currentTune();
+  if (!tune) return noteName(midi).replace('#', '♯');
+  return `${spellIn(midi, tune.keyName)}${Math.floor(midi / 12) - 1}`;
+}
+
+function renderDetails() {
+  if (!detailsOn() || !state.game) return;
+  const midi = state.game.current.midi;
+  const frame = state.frame || {};
+  const freq = Number.isFinite(frame.freq) && frame.freq > 0 ? frame.freq : null;
+  const raw = Number.isFinite(frame.rawFreq) && frame.rawFreq > 0 ? frame.rawFreq : null;
+  setText(el.dTarget, midi == null ? '—' : `${targetName(midi)} · ${hz(midiToFreq(midi))}`);
+  setText(el.dYou, freq === null ? 'silent' : hz(freq));
+  setText(el.dRaw, raw === null ? '—' : hz(raw));
+  setText(el.dDelta, freq === null || midi == null ? '—' : signedCents(centsOff(freq, midi, { octaveFold: true })));
+  const level = micLevel(frame.rms);
+  setText(el.dMic, String(level));
+  el.dMicBar.style.transform = `scaleX(${(level / 100).toFixed(3)})`;
 }
 
 function buildDots(count) {
@@ -542,14 +868,22 @@ function renderSing() {
   let stage;
   let cue;
   let far = false;
-  if (hearingTone(now)) {
+  const cheering = now < state.noteCheerUntil; // tune mode: a note was just passed
+  if (cheering) {
+    stage = 'good';
+    mood = 'happy';
+    cue = 'Yes! Next note!';
+  } else if (hearingTone(now)) {
     stage = 'listen';
     mood = 'listen';
     cue = 'Listen…';
   } else if (!recent || state.shownCents === null) {
     stage = 'silent';
     mood = 'sleepy';
-    cue = cur.progress > 0 ? 'Keep going! Sing “la”' : 'Your turn! Sing “la”';
+    cue =
+      cur.progress > 0 ? 'Keep going! Sing “la”' :
+      cur.noteIndex > 0 ? 'Next note! Sing “la”' :
+      'Your turn! Sing “la”';
   } else {
     const c = fresh ? state.cents : state.shownCents;
     if (Math.abs(c) <= tol) {
@@ -579,12 +913,13 @@ function renderSing() {
   const shown = state.shownCents;
   const size = el.buddyMove.offsetWidth || 200;
   const y = shown === null ? 0 : -clamp(shown / 100, -1, 1) * size * BUDDY_TRAVEL;
-  const scale = stage === 'good' ? 1.08 + cur.progress * 0.07 : 1;
+  const progress = cheering ? 1 : cur.progress;
+  const scale = stage === 'good' ? 1.08 + progress * 0.07 : 1;
   el.buddyMove.style.transform = `translateY(${y.toFixed(1)}px) scale(${scale.toFixed(3)})`;
 
   // Hold ring.
-  el.stage.classList.toggle('has-progress', cur.progress > 0 || stage === 'good');
-  el.ringFill.style.strokeDashoffset = String(100 - cur.progress * 100);
+  el.stage.classList.toggle('has-progress', progress > 0 || stage === 'good');
+  el.ringFill.style.strokeDashoffset = String(100 - progress * 100);
 
   // Cents meter: -100..+100, in-tune zone = tolerance.
   const zone = clamp(tol, 1, 100);
@@ -597,7 +932,7 @@ function renderSing() {
   el.meter.classList.toggle('is-good', stage === 'good');
 
   // Keep animating while the tone plays so the "listen" state ends on time without new frames.
-  if (stage === 'listen' || (shown !== null && !fresh)) scheduleRender();
+  if (cheering || stage === 'listen' || (shown !== null && !fresh)) scheduleRender();
 }
 
 function starSvg(earned) {
@@ -657,6 +992,12 @@ function renderFinished() {
     ratio >= 0.3 ? 'Nice work! Every song makes you better.' :
     'Great try! Let’s sing again!';
 
+  const tunes = game.mode === 'tunes';
+  el.results.classList.toggle('is-tunes', tunes);
+  if (tunes) {
+    el.results.replaceChildren(...game.results.map((r, i) => tuneResultRow(r, state.tunes && state.tunes[i])));
+    return;
+  }
   const rows = game.results.map(({ midi, stars }) => {
     const li = document.createElement('li');
     const name = document.createElement('span');
@@ -678,30 +1019,71 @@ function renderFinished() {
   el.results.replaceChildren(...rows);
 }
 
+function resultStars(stars) {
+  const starsBox = document.createElement('span');
+  starsBox.className = 'res-stars';
+  starsBox.setAttribute('aria-label', stars ? `${stars} stars` : 'skipped');
+  starsBox.append(...[1, 2, 3].map((n) => starSvg(n <= stars)));
+  return starsBox;
+}
+
+// One finished-screen row per tune: key, the notes as letters and solfège, stars.
+function tuneResultRow({ notes, stars }, tune) {
+  const key = tune ? tune.keyName : '';
+  const li = document.createElement('li');
+  const info = document.createElement('span');
+  info.className = 'res-tune';
+  if (key) {
+    const keyTag = document.createElement('span');
+    keyTag.className = 'res-key';
+    keyTag.textContent = `in ${key}`;
+    info.append(keyTag);
+  }
+  const letters = document.createElement('span');
+  letters.className = 'res-notes';
+  notes.forEach((midi, i) => letters.append(...(i ? [' '] : []), ...letterNodes(spellIn(midi, key))));
+  info.append(letters);
+  if (tune && tune.degrees) {
+    const small = document.createElement('small');
+    small.textContent = tune.degrees.map((d) => solfegeFor(d)).join(' ');
+    info.append(small);
+  }
+  li.append(info, resultStars(stars));
+  return li;
+}
+
 // ---------- demo mode (?demo): a pretend child instead of the mic ----------
 
 // Simulates a child who waits for the note, starts a few semitones off (above or below),
 // slides towards the target with a little wobble and the odd dropout, then holds it.
-function createDemoListener(getTargetMidi) {
+// It follows game.current.midi, so in tune mode it moves on note by note: when the target
+// changes straight from one note to the next, it pauses briefly and slides from where it was.
+function createDemoListener(getTarget) {
   return async function demoListen(onFrameCb) {
     let midi = null;
+    let item = -1;
     let pitch = 0;
     let startedAt = 0;
+    let waitMs = 0;
     const id = setInterval(() => {
       const now = performance.now();
-      const target = getTargetMidi();
-      if (target == null) {
+      const goal = getTarget();
+      if (goal == null) {
         midi = null;
         return;
       }
-      if (target !== midi) {
+      const target = goal.midi;
+      if (target !== midi || goal.index !== item) {
+        const nextInTune = midi != null && goal.index === item; // same tune, next note
         midi = target;
-        pitch = target + (Math.random() < 0.5 ? -1 : 1) * (1.5 + Math.random() * 2);
+        item = goal.index;
+        if (!nextInTune) pitch = target + (Math.random() < 0.5 ? -1 : 1) * (1.5 + Math.random() * 2);
+        waitMs = nextInTune ? 500 : 2300;
         startedAt = now;
       }
       const age = now - startedAt;
-      if (age < 2300) {
-        onFrameCb({ freq: null, clarity: 0, rms: 0.002, time: now });
+      if (age < waitMs) {
+        onFrameCb({ freq: null, rawFreq: null, clarity: 0, rms: 0.002, time: now });
         return;
       }
       pitch += (midi - pitch) * 0.035;
@@ -709,6 +1091,7 @@ function createDemoListener(getTargetMidi) {
       const dropout = Math.random() < 0.04;
       onFrameCb({
         freq: dropout ? null : midiToFreq(pitch + wobble),
+        rawFreq: dropout ? null : midiToFreq(pitch + wobble + (Math.random() - 0.5) * 0.3),
         clarity: dropout ? 0.5 : 0.95,
         rms: 0.05,
         time: now,
@@ -725,6 +1108,7 @@ function wire() {
     input.addEventListener('change', () => {
       if (input.name === 'range' && input.value in RANGES) settings.range = input.value;
       if (input.name === 'difficulty') settings.difficulty = input.value;
+      if (input.name === 'mode' && MODES.includes(input.value)) settings.mode = input.value;
       saveSettings();
     });
   });
@@ -733,6 +1117,10 @@ function wire() {
   el.close.addEventListener('click', goHome);
   el.gear.addEventListener('click', openSheet);
   el.play.addEventListener('click', () => {
+    if (!state.game || state.busy) return;
+    playPrompt();
+  });
+  el.hear.addEventListener('click', () => {
     if (!state.game || state.busy) return;
     playPrompt();
   });
@@ -757,6 +1145,9 @@ function wire() {
     settings.showNames = el.setNames.checked;
     saveSettings();
     if (state.game && state.screen === 'sing') renderPrompt();
+  });
+  el.setDetails.addEventListener('change', () => {
+    if (!DEBUG) setDetails(el.setDetails.checked);
   });
 
   document.addEventListener('keydown', (e) => {
@@ -786,6 +1177,7 @@ loadSettings();
 mountBuddies();
 syncWelcomeForm();
 syncPhonesUi();
+syncDetailsUi();
 wire();
 registerServiceWorker();
 show('welcome');

@@ -132,3 +132,84 @@ test('startListening rejects with code "unsupported" without getUserMedia', asyn
   // node 24 has a global navigator without mediaDevices.
   await assert.rejects(startListening(() => {}), (err) => err.code === 'unsupported');
 });
+
+test('startListening frames carry rawFreq (unsmoothed) next to the median-smoothed freq', async () => {
+  const { startListening, SMOOTHING_SIZE } = await import('../src/audio/pitch.js');
+  const sr = 48000;
+  // One buffer per detector frame: a steady A4, one stray B4, then silence.
+  const feed = [440, 440, 440, 493.88, 440, 0, 0];
+  let reads = 0;
+
+  class FakeNode {
+    connect() {}
+    disconnect() {}
+  }
+  class FakeContext {
+    constructor() {
+      this.state = 'running';
+      this.sampleRate = sr;
+      this.destination = new FakeNode();
+    }
+    createMediaStreamSource() {
+      return new FakeNode();
+    }
+    createGain() {
+      const node = new FakeNode();
+      node.gain = { value: 1 };
+      return node;
+    }
+    createAnalyser() {
+      const node = new FakeNode();
+      node.fftSize = 2048;
+      node.getFloatTimeDomainData = (buf) => {
+        const f = feed[Math.min(reads, feed.length - 1)];
+        reads++;
+        const s = f ? sine(f, sr, 0.3) : new Float32Array(buf.length);
+        buf.set(s.subarray(0, buf.length));
+      };
+      return node;
+    }
+  }
+  const stream = { getTracks: () => [{ stop() {} }] };
+
+  const navDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { mediaDevices: { getUserMedia: async () => stream } },
+    configurable: true,
+    writable: true,
+  });
+  globalThis.window = { AudioContext: FakeContext };
+  try {
+    const frames = [];
+    let handle;
+    await new Promise((resolve, reject) => {
+      startListening((frame) => {
+        frames.push(frame);
+        if (frames.length === feed.length) resolve();
+      }).then((h) => {
+        handle = h;
+      }, reject);
+    });
+    handle.stop();
+
+    assert.ok(SMOOTHING_SIZE >= 3);
+    frames.forEach((frame, i) => {
+      assert.ok('rawFreq' in frame, `frame ${i} has rawFreq`);
+      for (const key of ['freq', 'clarity', 'rms', 'time']) assert.ok(key in frame, `frame ${i} has ${key}`);
+      if (feed[i]) {
+        assert.ok(Math.abs(cents(frame.rawFreq, feed[i])) <= 5, `frame ${i} raw ${frame.rawFreq}`);
+        assert.ok(Math.abs(cents(frame.freq, 440)) <= 5, `frame ${i} smoothed ${frame.freq}`);
+      } else {
+        assert.equal(frame.rawFreq, null, `frame ${i} gated`);
+        assert.equal(frame.freq, null, `frame ${i} gated`);
+      }
+    });
+    // The stray B4 shows in rawFreq but the median keeps freq on A4.
+    assert.ok(Math.abs(cents(frames[3].rawFreq, 493.88)) <= 5);
+    assert.ok(Math.abs(cents(frames[3].freq, 440)) <= 5);
+  } finally {
+    delete globalThis.window;
+    if (navDescriptor) Object.defineProperty(globalThis, 'navigator', navDescriptor);
+    else delete globalThis.navigator;
+  }
+});

@@ -1,6 +1,6 @@
 // Tune Buddy service worker: cache-first offline copy of the app shell.
 // Bump CACHE_VERSION whenever any precached file changes, or installed apps keep the old copy.
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const CACHE_NAME = `tune-buddy-${CACHE_VERSION}`;
 
 // Relative to the service worker scope, so the app works from a GitHub Pages subpath.
@@ -15,6 +15,7 @@ const SHELL_FILES = [
   'src/audio/notes.js',
   'src/audio/tone.js',
   'src/audio/pitch.js',
+  'src/audio/phrases.js',
   'icons/icon.svg',
   'icons/icon-maskable.svg',
   'icons/icon-180.png',

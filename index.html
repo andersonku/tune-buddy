@@ -36,6 +36,13 @@
 
       <form class="pickers" id="welcome-form" onsubmit="return false">
         <fieldset class="picker">
+          <legend>What to sing</legend>
+          <div class="seg seg--2">
+            <label class="seg-opt"><input type="radio" name="mode" value="notes"><span>One note</span></label>
+            <label class="seg-opt"><input type="radio" name="mode" value="tunes"><span>Little tunes</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="picker">
           <legend>My voice</legend>
           <div class="seg seg--3">
             <label class="seg-opt"><input type="radio" name="range" value="low"><span>Deep<br>voice</span></label>
@@ -78,6 +85,8 @@
         </button>
       </header>
 
+      <p class="tune-key" id="tune-key" hidden>in <b id="tune-key-name">C</b> major</p>
+
       <div class="prompt-row">
         <button type="button" class="play-btn" id="btn-play" aria-label="Hear it again">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.9l10.4-6.5a1 1 0 0 0 0-1.8L9.5 4.6A1 1 0 0 0 8 5.5z"/></svg>
@@ -88,6 +97,11 @@
           <span class="prompt-note" id="prompt-note">C</span>
           <span class="prompt-solfege" id="prompt-solfege">do</span>
         </div>
+      </div>
+
+      <div class="tune" id="tune" hidden>
+        <p class="tune-line" id="tune-line" aria-live="polite">Sing the tune · note 1 of 3</p>
+        <ol class="chips" id="chips"></ol>
       </div>
 
       <div class="stage" id="stage" data-state="listen">
@@ -117,7 +131,19 @@
         <div class="meter-labels"><span>&minus;100&cent;</span><span>low &middot; high</span><span>+100&cent;</span></div>
       </div>
 
+      <dl class="details" id="details" hidden aria-label="Details for grown-ups">
+        <div class="details-cell details-cell--wide"><dt>target</dt><dd id="d-target">—</dd></div>
+        <div class="details-cell"><dt>you</dt><dd id="d-you">—</dd></div>
+        <div class="details-cell"><dt>raw</dt><dd id="d-raw">—</dd></div>
+        <div class="details-cell"><dt>&Delta;</dt><dd id="d-delta">—</dd></div>
+        <div class="details-cell details-cell--mic"><dt>mic</dt><dd><span class="details-bar"><span id="d-mic-bar"></span></span><span id="d-mic">0</span></dd></div>
+      </dl>
+
       <div class="actions">
+        <button type="button" class="pill pill--dark" id="btn-hear" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.9l10.4-6.5a1 1 0 0 0 0-1.8L9.5 4.6A1 1 0 0 0 8 5.5z"/></svg>
+          <span>Hear the tune</span>
+        </button>
         <button type="button" class="pill" id="btn-skip">Skip</button>
         <button type="button" class="pill pill--toggle" id="btn-phones" aria-pressed="false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="5" height="7" rx="2"/><rect x="16" y="14" width="5" height="7" rx="2"/></svg>
@@ -201,6 +227,10 @@
       <label class="switch-row">
         <span><b>Show note names</b><small>Letters like C, D, E and do re mi</small></span>
         <input type="checkbox" class="switch" id="set-names">
+      </label>
+      <label class="switch-row">
+        <span><b>Show details for grown-ups</b><small id="set-details-hint">Target, pitch in Hz, cents and mic level</small></span>
+        <input type="checkbox" class="switch" id="set-details">
       </label>
       <button type="button" class="btn btn--go" id="btn-sheet-done"><span class="btn-label">Done</span></button>
     </div>

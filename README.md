@@ -1,10 +1,16 @@
 # Tune Buddy
 
 Tune Buddy is a home-screen web app that teaches young kids (about 4 to 9) to sing in tune.
-Each session picks 10 random notes. For each note the app plays it, listens through the mic,
-shows how close the child's pitch is, and coaches them a little higher or lower until they hold
-it in tune. Holding a note earns up to 3 stars. It is plain HTML, CSS and ES modules, with no
-build step and no runtime dependencies.
+It has two modes:
+
+- **One note:** 10 random notes. For each note the app plays it, listens through the mic, shows
+  how close the child's pitch is, and coaches them a little higher or lower until they hold it
+  in tune.
+- **Little tunes:** 6 short tunes of 3 to 5 notes in one random major key, getting harder as the
+  round goes on. The app plays the tune, then the child sings it back one note at a time.
+
+Each note or tune earns up to 3 stars. It is plain HTML, CSS and ES modules, with no build step
+and no runtime dependencies.
 
 ## Run locally
 
@@ -16,6 +22,8 @@ npm test       # node --test unit tests (Node 24)
 Open http://localhost:5173. The mic works on `localhost` without HTTPS.
 
 - `?demo` simulates a singer, so you can try the game without a mic.
+- `?debug` shows the details card for grown-ups (target and sung pitch in Hz, cents off, mic
+  level). It can also be turned on in settings.
 - `?nosw` skips the service worker, so edits show up without a stale cache.
 
 ## Install on iPhone
@@ -52,6 +60,10 @@ copies then fetch the new files on their next launch.
   progress, and drifting out drains it at half speed instead of resetting it.
 - Stars per note: 3 if passed within 8 s, 2 within 20 s, 1 after that, 0 if skipped. A session
   scores out of 30.
+- `src/audio/phrases.js` holds 21 tune shapes in scale degrees (do-re-do, sol-mi-do, and so on)
+  at three levels. Each round picks one key that fits the chosen voice range. In a tune, each
+  note needs a 0.7 s hold. Stars per tune: 3 within 5 s per note on average, 2 within 12 s per
+  note, else 1. A tunes round scores out of 18.
 
 ## Files
 
@@ -67,6 +79,7 @@ src/audio/context.js    shared AudioContext and iOS audio unlock
 src/audio/notes.js      note maths and random note picking
 src/audio/tone.js       note playback and reward chimes
 src/audio/pitch.js      mic input and pitch detection
+src/audio/phrases.js    tune shapes, keys and random tune picking
 tests/                  unit tests
 .github/workflows/      GitHub Pages deploy
 ```

@@ -141,10 +141,14 @@ function now() {
 let live = null;
 
 /**
- * Ask for the mic and call onFrame({ freq, clarity, rms, time }) about 30 to
- * 50 times a second. Resolves to { stop() }. Throws an Error with
- * .code = 'unsupported' (no getUserMedia / Web Audio), 'denied' (user or
- * policy blocked the mic) or 'error' (anything else, e.g. no mic found).
+ * Ask for the mic and call onFrame({ freq, rawFreq, clarity, rms, time })
+ * about 30 to 50 times a second. `rawFreq` is this frame's own detection,
+ * before smoothing; `freq` is the median of the last SMOOTHING_SIZE valid
+ * detections. Both are null when the frame is gated (rms below RMS_THRESHOLD
+ * or clarity below CLARITY_THRESHOLD).
+ * Resolves to { stop() }. Throws an Error with .code = 'unsupported' (no
+ * getUserMedia / Web Audio), 'denied' (user or policy blocked the mic) or
+ * 'error' (anything else, e.g. no mic found).
  */
 export async function startListening(onFrame) {
   const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
@@ -234,16 +238,17 @@ export async function startListening(onFrame) {
       lastRunAt = time;
       readSamples();
       const rms = rmsOf(buffer);
-      let freq = null;
+      let rawFreq = null;
       let clarity = 0;
       if (rms >= RMS_THRESHOLD) {
         const result = detectPitch(buffer, ctx.sampleRate);
         clarity = result.clarity;
-        if (result.freq !== null && clarity >= CLARITY_THRESHOLD) freq = result.freq;
+        if (result.freq !== null && clarity >= CLARITY_THRESHOLD) rawFreq = result.freq;
       }
 
-      if (freq !== null) {
-        recent.push(freq);
+      let freq = null;
+      if (rawFreq !== null) {
+        recent.push(rawFreq);
         if (recent.length > SMOOTHING_SIZE) recent.shift();
         lastValidAt = time;
         freq = median(recent);
@@ -252,7 +257,7 @@ export async function startListening(onFrame) {
       }
 
       try {
-        onFrame({ freq, clarity, rms, time });
+        onFrame({ freq, rawFreq, clarity, rms, time });
       } catch (e) {
         // A UI bug must not kill the mic loop.
         console.error(e);

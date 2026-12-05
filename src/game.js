@@ -1,9 +1,13 @@
 // Pure game state machine for Tune Buddy. No DOM, no audio: runs in node for tests.
 //
-// Per note: 'ready' -> 'listening' -> 'success' | 'skipped'. After the last note: 'finished'.
+// A round is a list of items. In single-note mode each item is one note; in tune mode each item
+// is a short tune sung one note at a time.
+// Per item: 'ready' -> 'listening' -> 'success' | 'skipped'. After the last item: 'finished'.
 // While listening, the app feeds pitch frames with update(frame, cents, nowMs).
 // In-tune time adds to the hold; out-of-tune time drains it at half speed; short silent gaps
 // (under 250 ms) freeze it, longer gaps drain it at half speed too. Nothing ever hard-resets.
+// In tune mode each note needs a shorter hold (noteHoldMs). Passing a note that is not the last
+// moves on to the next one: the phase stays 'listening' and update() returns 'note' for that frame.
 
 export const TOLERANCE = Object.freeze({ easy: 50, normal: 35, tricky: 20 });
 
@@ -13,6 +17,9 @@ export const GAP_GRACE_MS = 250;
 export const MAX_STEP_MS = 100;
 export const THREE_STAR_MS = 8000;
 export const TWO_STAR_MS = 20000;
+export const NOTE_HOLD_MS = 700;
+export const TUNE_THREE_STAR_MS_PER_NOTE = 5000;
+export const TUNE_TWO_STAR_MS_PER_NOTE = 12000;
 
 export function starsFor(attemptsMs) {
   if (attemptsMs <= THREE_STAR_MS) return 3;
@@ -20,23 +27,56 @@ export function starsFor(attemptsMs) {
   return 1;
 }
 
-export function createGame({ notes, holdMs = 1200, toleranceCents = TOLERANCE.normal } = {}) {
+// Stars for a whole tune: judged on the average listening time per note.
+export function tuneStarsFor(attemptsMs, noteCount) {
+  const perNote = attemptsMs / Math.max(1, noteCount);
+  if (perNote <= TUNE_THREE_STAR_MS_PER_NOTE) return 3;
+  if (perNote <= TUNE_TWO_STAR_MS_PER_NOTE) return 2;
+  return 1;
+}
+
+function toItems(notes, tunes) {
+  if (tunes != null) {
+    if (!Array.isArray(tunes) || tunes.length === 0) {
+      throw new TypeError('createGame needs a non-empty tunes array');
+    }
+    return tunes.map((tune) => {
+      if (!tune || !Array.isArray(tune.notes) || tune.notes.length === 0) {
+        throw new TypeError('every tune needs a non-empty notes array');
+      }
+      return tune.notes.slice();
+    });
+  }
   if (!Array.isArray(notes) || notes.length === 0) {
     throw new TypeError('createGame needs a non-empty notes array');
   }
-  const list = notes.slice();
+  return notes.map((midi) => [midi]);
+}
+
+export function createGame({
+  notes,
+  tunes,
+  holdMs = 1200,
+  noteHoldMs = NOTE_HOLD_MS,
+  toleranceCents = TOLERANCE.normal,
+} = {}) {
+  const tuneMode = tunes != null;
+  const items = toItems(notes, tunes); // each item is an array of midi notes
+  const needMs = tuneMode ? noteHoldMs : holdMs; // hold needed per note
   const results = [];
   let tolerance = toleranceCents;
   let index = 0;
+  let noteIndex = 0;
   let phase = 'ready';
   let held = 0; // ms of in-tune hold banked for this note
-  let attemptsMs = 0; // ms spent listening on this note
+  let attemptsMs = 0; // ms spent listening on this item (the whole tune in tune mode)
   let gapMs = 0; // ms since the last pitched frame
   let lastTime = null;
   let stars = 0;
 
-  function resetNote() {
+  function resetItem() {
     phase = 'ready';
+    noteIndex = 0;
     held = 0;
     attemptsMs = 0;
     gapMs = 0;
@@ -44,12 +84,20 @@ export function createGame({ notes, holdMs = 1200, toleranceCents = TOLERANCE.no
     stars = 0;
   }
 
+  function record(earned) {
+    const item = items[index];
+    results.push(tuneMode ? { notes: item.slice(), stars: earned } : { midi: item[0], stars: earned });
+  }
+
   function snapshot() {
+    const item = index < items.length ? items[index] : null;
     return {
       index,
-      midi: index < list.length ? list[index] : null,
+      midi: item ? item[noteIndex] : null,
+      notes: item ? item.slice() : [],
+      noteIndex,
       phase,
-      progress: Math.min(1, held / holdMs),
+      progress: Math.min(1, held / needMs),
       stars,
       attemptsMs,
     };
@@ -62,20 +110,28 @@ export function createGame({ notes, holdMs = 1200, toleranceCents = TOLERANCE.no
     get phase() {
       return phase;
     },
+    get mode() {
+      return tuneMode ? 'tunes' : 'notes';
+    },
+    // Single mode: { midi, stars } per note. Tune mode: { notes, stars } per tune.
     get results() {
-      return results.map((r) => ({ ...r }));
+      return results.map((r) => (r.notes ? { ...r, notes: r.notes.slice() } : { ...r }));
     },
     get totalStars() {
       return results.reduce((sum, r) => sum + r.stars, 0);
     },
     get maxStars() {
-      return list.length * 3;
+      return items.length * 3;
     },
     get length() {
-      return list.length;
+      return items.length;
     },
+    // Single mode: the midi notes. Tune mode: one array of midi notes per tune.
     get notes() {
-      return list.slice();
+      return tuneMode ? items.map((item) => item.slice()) : items.map((item) => item[0]);
+    },
+    get holdMs() {
+      return needMs;
     },
     get toleranceCents() {
       return tolerance;
@@ -95,6 +151,7 @@ export function createGame({ notes, holdMs = 1200, toleranceCents = TOLERANCE.no
 
     // frame is the raw pitch frame (kept for the contract; logic only needs cents).
     // cents is null/undefined when no clear pitch was heard.
+    // Returns the snapshot, or 'note' (tune mode) on the frame a note before the last is passed.
     update(frame, cents, nowMs) {
       if (phase !== 'listening') return snapshot();
       if (lastTime === null) {
@@ -119,11 +176,18 @@ export function createGame({ notes, holdMs = 1200, toleranceCents = TOLERANCE.no
         else held = Math.max(0, held - dt / 2);
       }
 
-      if (held >= holdMs) {
-        held = holdMs;
+      if (held >= needMs) {
+        const item = items[index];
+        if (noteIndex < item.length - 1) {
+          noteIndex += 1;
+          held = 0;
+          gapMs = 0;
+          return 'note';
+        }
+        held = needMs;
         phase = 'success';
-        stars = starsFor(attemptsMs);
-        results.push({ midi: list[index], stars });
+        stars = tuneMode ? tuneStarsFor(attemptsMs, item.length) : starsFor(attemptsMs);
+        record(stars);
       }
       return snapshot();
     },
@@ -132,7 +196,7 @@ export function createGame({ notes, holdMs = 1200, toleranceCents = TOLERANCE.no
       if (phase === 'ready' || phase === 'listening') {
         phase = 'skipped';
         stars = 0;
-        results.push({ midi: list[index], stars: 0 });
+        record(0);
       }
       return snapshot();
     },
@@ -140,13 +204,14 @@ export function createGame({ notes, holdMs = 1200, toleranceCents = TOLERANCE.no
     next() {
       if (phase !== 'success' && phase !== 'skipped') return snapshot();
       index += 1;
-      if (index >= list.length) {
+      if (index >= items.length) {
         phase = 'finished';
+        noteIndex = 0;
         held = 0;
         stars = 0;
         lastTime = null;
       } else {
-        resetNote();
+        resetItem();
       }
       return snapshot();
     },

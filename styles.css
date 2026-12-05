@@ -240,6 +240,15 @@ svg { display: block; }
 .pill:active { transform: scale(0.96); }
 .pill svg { width: 24px; height: 24px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; }
 
+.pill--dark {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+  box-shadow: 0 4px 0 #17112a;
+}
+.pill--dark svg { width: 20px; height: 20px; fill: var(--sun); stroke: none; }
+.pill--dark:active { transform: translateY(3px); box-shadow: 0 1px 0 #17112a; }
+
 .pill--toggle {
   flex: 1;
   min-width: 0;
@@ -285,6 +294,7 @@ svg { display: block; }
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
 }
+.seg--2 { grid-template-columns: repeat(2, 1fr); }
 .seg-opt { position: relative; display: block; }
 .seg-opt input {
   position: absolute;
@@ -637,6 +647,181 @@ svg { display: block; }
   width: 100%;
   margin-top: 4px;
 }
+.actions .pill--dark { flex: 1; min-width: 0; }
+
+/* ---------- tune mode (little tunes): key label, "note 2 of 4" line, note chips ---------- */
+
+.tune-key {
+  margin: 0;
+  padding: 3px 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lavender) 40%, var(--card));
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+.tune-key b { color: var(--ink); font-weight: 900; }
+
+.tune {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.tune-line {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.chips {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  min-height: 66px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chips li { display: grid; place-items: center; }
+
+.chip {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--card);
+  border: 3px solid var(--lavender);
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1;
+  transition: width 0.2s ease, height 0.2s ease, background-color 0.2s ease, border-color 0.2s ease,
+    color 0.2s ease, transform 0.12s ease;
+}
+.chip.is-solfege { font-family: var(--font); font-style: normal; font-size: 17px; font-weight: 800; }
+/* Sharp/flat sign in chips and result rows: upright, smaller, tucked against the letter. */
+.acc { font-family: var(--font); font-style: normal; font-size: 0.6em; font-weight: 700; vertical-align: 0.5em; margin-left: 1px; }
+.chip:active { transform: scale(0.92); }
+
+.chip.is-current {
+  width: 62px;
+  height: 62px;
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+  font-size: 28px;
+  animation: chip-pulse 1.6s ease-out infinite;
+}
+.chip.is-current.is-solfege { font-size: 19px; }
+
+.chip.is-done {
+  background: var(--good);
+  border-color: var(--good);
+  color: #fff;
+}
+.chip-tick {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 22px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(46, 36, 68, 0.25);
+  fill: none;
+  stroke: var(--good);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity 0.15s ease, transform 0.2s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+.chip.is-done .chip-tick { opacity: 1; transform: none; }
+
+/* The note sounding right now (tune playback or a tapped chip). */
+.chip.is-lit {
+  background: var(--sun);
+  border-color: var(--ink);
+  color: var(--ink);
+  transform: scale(1.12);
+}
+.chip.is-pop { animation: chip-pop 0.45s cubic-bezier(0.2, 1.6, 0.4, 1); }
+
+@keyframes chip-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--lavender) 90%, transparent); }
+  100% { box-shadow: 0 0 0 12px color-mix(in srgb, var(--lavender) 0%, transparent); }
+}
+@keyframes chip-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.28); }
+  100% { transform: scale(1); }
+}
+
+/* Tunes add the key label and chips: give the buddy a little less room so it all fits. */
+.screen--sing.is-tunes .stage { min-height: 150px; }
+.screen--sing.is-tunes .buddy-move {
+  width: min(50vw, 24vh, 210px);
+  width: min(50vw, 24svh, 210px);
+}
+
+/* ---------- grown-up details panel ---------- */
+
+.details {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 10px;
+  width: 100%;
+  max-width: 420px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  border: 2px solid var(--line);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.details-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.details-cell--wide { grid-column: span 2; }
+.details dt { color: var(--ink-soft); }
+.details dd { margin: 0; font-weight: 700; color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
+.details-cell--mic dd { display: flex; align-items: center; gap: 6px; }
+.details-bar {
+  display: block;
+  width: 40px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--star-empty);
+  overflow: hidden;
+  flex: none;
+}
+.details-bar span {
+  display: block;
+  height: 100%;
+  background: var(--good);
+  transform: scaleX(0);
+  transform-origin: left center;
+}
 
 /* ---------- overlays ---------- */
 
@@ -819,6 +1004,24 @@ svg { display: block; }
 .results .res-stars .star { width: 17px; height: 17px; }
 .results .res-stars .star.is-empty { fill: var(--star-empty); stroke: #D7CAB1; }
 
+.results.is-tunes { grid-template-columns: 1fr; gap: 6px; }
+.results .res-tune {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  min-width: 0;
+}
+.results .res-key {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lavender) 40%, var(--card));
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.results .res-notes { font-family: var(--font-serif); font-style: italic; font-size: 19px; }
+.results .res-tune small { font-size: 13px; color: var(--ink-soft); font-weight: 700; }
+
 .finished-actions {
   display: flex;
   flex-direction: column;
@@ -859,6 +1062,10 @@ svg { display: block; }
   .stage { min-height: 180px; }
   .screen--welcome { gap: 12px; }
   .buddy-slot--hero { width: min(36vw, 150px); }
+  .screen--welcome .buddy-slot--hero { width: min(30vw, 120px); }
+  .screen--welcome .seg-opt span { min-height: 56px; }
+  .pickers { gap: 10px; }
+  .screen--sing.is-tunes .stage { min-height: 140px; }
 }
 
 @media (max-width: 360px) {
@@ -877,5 +1084,6 @@ svg { display: block; }
     transition-duration: 0.001ms !important;
   }
   .confetti { display: none; }
+  .chip.is-current { animation: none; box-shadow: 0 0 0 4px color-mix(in srgb, var(--lavender) 70%, transparent); }
   .buddy-move { transition: none; }
 }

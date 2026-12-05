@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, starsFor, TOLERANCE, MAX_STEP_MS } from '../src/game.js';
+import {
+  createGame,
+  starsFor,
+  tuneStarsFor,
+  TOLERANCE,
+  MAX_STEP_MS,
+  NOTE_HOLD_MS,
+} from '../src/game.js';
 
 const NOTES = [60, 62, 64, 65, 67, 69, 67, 65, 64, 62];
 const STEP = 20;
@@ -161,4 +168,200 @@ test('10 notes -> finished, with results and totalStars', () => {
 
 test('createGame rejects an empty note list', () => {
   assert.throws(() => createGame({ notes: [] }), TypeError);
+});
+
+test('createGame rejects an empty tune list or an empty tune', () => {
+  assert.throws(() => createGame({ tunes: [] }), TypeError);
+  assert.throws(() => createGame({ tunes: [{ notes: [] }] }), TypeError);
+});
+
+// ---------- single mode keeps its shape ----------
+
+test('single mode: current has one-note notes and update never returns "note"', () => {
+  const game = createGame({ notes: NOTES, holdMs: 1200 });
+  assert.equal(game.mode, 'notes');
+  assert.equal(game.holdMs, 1200);
+  assert.deepEqual(game.notes, NOTES);
+  const cur = game.current;
+  assert.deepEqual(cur.notes, [60]);
+  assert.equal(cur.noteIndex, 0);
+  assert.equal(cur.midi, 60);
+  game.listen(0);
+  for (let t = STEP; t <= 1200; t += STEP) {
+    const out = game.update({}, 0, t);
+    assert.equal(typeof out, 'object');
+  }
+  assert.equal(game.current.phase, 'success');
+  assert.deepEqual(game.results, [{ midi: 60, stars: 3 }]);
+  game.next();
+  assert.deepEqual(game.current.notes, [62]);
+  assert.equal(game.current.midi, 62);
+});
+
+// ---------- tune mode ----------
+
+const TUNES = [
+  { keyName: 'C', tonic: 60, notes: [60, 62, 60], degrees: [0, 1, 0] },
+  { keyName: 'C', tonic: 60, notes: [64, 62, 60], degrees: [2, 1, 0] },
+  { keyName: 'C', tonic: 60, notes: [60, 64, 67, 64], degrees: [0, 2, 4, 2] },
+  { keyName: 'C', tonic: 60, notes: [67, 64, 60], degrees: [4, 2, 0] },
+  { keyName: 'C', tonic: 60, notes: [64, 67, 69, 67, 64], degrees: [2, 4, 5, 4, 2] },
+  { keyName: 'C', tonic: 60, notes: [67, 69, 67, 64], degrees: [4, 5, 4, 2] },
+];
+
+// Feed in-tune frames until update() returns 'note' or the tune succeeds. Returns { t, out }.
+function singNote(game, from) {
+  let t = from;
+  for (let i = 0; i < 1000; i += 1) {
+    t += STEP;
+    const out = game.update({}, 0, t);
+    if (out === 'note' || out.phase !== 'listening') return { t, out };
+  }
+  throw new Error('note never passed');
+}
+
+test('tune mode: noteHoldMs defaults to 700 and current describes the tune', () => {
+  const game = createGame({ tunes: TUNES });
+  assert.equal(NOTE_HOLD_MS, 700);
+  assert.equal(game.mode, 'tunes');
+  assert.equal(game.holdMs, 700);
+  assert.equal(game.length, 6);
+  assert.equal(game.maxStars, 18);
+  const cur = game.current;
+  assert.deepEqual(cur.notes, [60, 62, 60]);
+  assert.equal(cur.noteIndex, 0);
+  assert.equal(cur.midi, 60);
+  assert.equal(cur.phase, 'ready');
+});
+
+test('tune mode: passing a note returns "note", advances noteIndex and keeps listening', () => {
+  const game = createGame({ tunes: TUNES, holdMs: 5000 }); // holdMs is single mode only
+  game.listen(0);
+  let t = feed(game, 0, 0, 680);
+  assert.equal(game.current.noteIndex, 0);
+  assert.ok(Math.abs(game.current.progress - 680 / 700) < 1e-9);
+  const out = game.update({}, 0, 700);
+  t = 700;
+  assert.equal(out, 'note');
+  const cur = game.current;
+  assert.equal(cur.phase, 'listening');
+  assert.equal(cur.noteIndex, 1);
+  assert.equal(cur.midi, 62);
+  assert.equal(cur.progress, 0); // the hold starts again for the new note
+  assert.deepEqual(game.results, []);
+  // The next frame is an ordinary snapshot again.
+  const after = game.update({}, 0, t + STEP);
+  assert.equal(typeof after, 'object');
+  assert.equal(after.noteIndex, 1);
+});
+
+test('tune mode: out-of-tune frames on one note do not touch the others', () => {
+  const game = createGame({ tunes: TUNES });
+  game.listen(0);
+  let { t, out } = singNote(game, 0);
+  assert.equal(out, 'note');
+  t = feed(game, 90, t, t + 1000); // way off for the second note
+  assert.equal(game.current.noteIndex, 1);
+  assert.equal(game.current.progress, 0);
+  assert.equal(game.current.phase, 'listening');
+});
+
+test('tune mode: success comes after the last note, not before', () => {
+  const game = createGame({ tunes: TUNES });
+  game.listen(0);
+  let t = 0;
+  const outs = [];
+  for (let i = 0; i < 3; i += 1) {
+    const step = singNote(game, t);
+    t = step.t;
+    outs.push(step.out === 'note' ? 'note' : step.out.phase);
+  }
+  assert.deepEqual(outs, ['note', 'note', 'success']);
+  const cur = game.current;
+  assert.equal(cur.phase, 'success');
+  assert.equal(cur.noteIndex, 2);
+  assert.equal(cur.progress, 1);
+  assert.equal(cur.stars, 3);
+  assert.deepEqual(game.results, [{ notes: [60, 62, 60], stars: 3 }]);
+  // Frames after success are ignored.
+  assert.equal(game.update({}, 0, t + STEP).phase, 'success');
+  game.next();
+  assert.equal(game.current.index, 1);
+  assert.equal(game.current.noteIndex, 0);
+  assert.equal(game.current.midi, 64);
+  assert.equal(game.current.phase, 'ready');
+});
+
+test('tune stars: 3 within 5 s per note on average, 2 within 12 s, else 1', () => {
+  assert.equal(tuneStarsFor(15000, 3), 3);
+  assert.equal(tuneStarsFor(15001, 3), 2);
+  assert.equal(tuneStarsFor(36000, 3), 2);
+  assert.equal(tuneStarsFor(36001, 3), 1);
+  assert.equal(tuneStarsFor(20000, 4), 3);
+  // Single-note thresholds are unchanged.
+  assert.equal(starsFor(8000), 3);
+  assert.equal(starsFor(20000), 2);
+
+  const slow = (wanderMs) => {
+    const game = createGame({ tunes: TUNES });
+    game.listen(0);
+    let t = feed(game, 300, 0, wanderMs); // way off for a while on note 1
+    for (let i = 0; i < 3; i += 1) t = singNote(game, t).t;
+    assert.equal(game.current.phase, 'success');
+    return game.current.stars;
+  };
+  assert.equal(slow(10000), 3); // 12.1 s for 3 notes = 4.03 s each
+  assert.equal(slow(20000), 2); // 22.1 s = 7.4 s each
+  assert.equal(slow(40000), 1); // 42.1 s = 14 s each
+});
+
+test('tune mode: skip gives the whole tune 0 stars, even mid-tune', () => {
+  const game = createGame({ tunes: TUNES });
+  game.listen(0);
+  assert.equal(singNote(game, 0).out, 'note');
+  game.skip();
+  assert.equal(game.current.phase, 'skipped');
+  assert.equal(game.current.stars, 0);
+  assert.deepEqual(game.results, [{ notes: [60, 62, 60], stars: 0 }]);
+  game.skip();
+  assert.equal(game.results.length, 1);
+  game.next();
+  assert.equal(game.current.index, 1);
+  assert.equal(game.current.noteIndex, 0);
+  assert.equal(game.current.progress, 0);
+  assert.deepEqual(game.current.notes, [64, 62, 60]);
+});
+
+test('6 tunes -> finished, with results and stars out of 18', () => {
+  const game = createGame({ tunes: TUNES });
+  for (let i = 0; i < TUNES.length; i += 1) {
+    assert.equal(game.current.index, i);
+    if (i === 3) {
+      game.skip();
+    } else {
+      game.listen(0);
+      let t = 0;
+      for (let n = 0; n < TUNES[i].notes.length; n += 1) t = singNote(game, t).t;
+      assert.equal(game.current.phase, 'success');
+    }
+    game.next();
+  }
+  assert.equal(game.phase, 'finished');
+  const cur = game.current;
+  assert.equal(cur.midi, null);
+  assert.deepEqual(cur.notes, []);
+  const results = game.results;
+  assert.equal(results.length, 6);
+  assert.deepEqual(results.map((r) => r.notes), TUNES.map((tune) => tune.notes));
+  assert.deepEqual(results.map((r) => r.stars), [3, 3, 3, 0, 3, 3]);
+  assert.equal(game.totalStars, 15);
+  assert.equal(game.maxStars, 18);
+  assert.equal(game.update({}, 0, 99999).phase, 'finished');
+});
+
+test('tune mode: results are copies', () => {
+  const game = createGame({ tunes: TUNES });
+  game.skip();
+  game.results[0].notes.push(99);
+  assert.deepEqual(game.results[0].notes, [60, 62, 60]);
 });
