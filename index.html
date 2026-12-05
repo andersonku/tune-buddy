@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tune Buddy</title>
+  <meta name="description" content="Sing along with Tune Buddy and learn to sing in tune.">
+  <meta name="theme-color" content="#FFF6E8">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Tune Buddy">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="src/app.js"></script>
+</head>
+<body>
+  <div class="bg" aria-hidden="true">
+    <span class="bg-blob bg-blob--lav"></span>
+    <span class="bg-blob bg-blob--sun"></span>
+    <span class="bg-blob bg-blob--mint"></span>
+    <span class="bg-blob bg-blob--peach"></span>
+  </div>
+
+  <main class="app">
+    <!-- 1. Welcome -->
+    <section id="screen-welcome" class="screen screen--welcome" aria-labelledby="welcome-title">
+      <div class="welcome-hero">
+        <div class="buddy-slot buddy-slot--hero" data-mood="happy"></div>
+        <h1 id="welcome-title" class="title">Tune <span>Buddy</span></h1>
+        <p class="tagline">I sing a note. You sing it back!</p>
+      </div>
+
+      <form class="pickers" id="welcome-form" onsubmit="return false">
+        <fieldset class="picker">
+          <legend>My voice</legend>
+          <div class="seg seg--3">
+            <label class="seg-opt"><input type="radio" name="range" value="low"><span>Deep<br>voice</span></label>
+            <label class="seg-opt"><input type="radio" name="range" value="kid"><span>Kid<br>voice</span></label>
+            <label class="seg-opt"><input type="radio" name="range" value="high"><span>High<br>voice</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="picker">
+          <legend>How tricky?</legend>
+          <div class="seg seg--3">
+            <label class="seg-opt"><input type="radio" name="difficulty" value="easy"><span>Easy</span></label>
+            <label class="seg-opt"><input type="radio" name="difficulty" value="normal"><span>Normal</span></label>
+            <label class="seg-opt"><input type="radio" name="difficulty" value="tricky"><span>Tricky</span></label>
+          </div>
+        </fieldset>
+      </form>
+
+      <button type="button" class="btn btn--go" id="btn-start">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.6a3.9 3.9 0 1 0 2 3.4V7h4V3z"/></svg>
+        <span class="btn-label">Let's sing!</span>
+      </button>
+      <p class="fineprint">Tune Buddy needs the microphone to hear you. A quiet room helps.</p>
+    </section>
+
+    <!-- 2. Sing -->
+    <section id="screen-sing" class="screen screen--sing" hidden aria-label="Singing">
+      <header class="topbar">
+        <button type="button" class="icon-btn" id="btn-close" aria-label="Stop and go home">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+        <div class="topbar-mid">
+          <ol class="dots" id="dots" aria-hidden="true"></ol>
+          <div class="topbar-stats">
+            <span id="count" class="count">1/10</span>
+            <span class="star-count" aria-label="stars"><svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.9 6 6.6.8-4.9 4.5 1.3 6.5L12 17.2l-5.9 3.2 1.3-6.5L2.5 9.4l6.6-.8z"/></svg><span id="star-total">0</span></span>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" id="btn-gear" aria-label="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8M18.5 18.5l-1.8-1.8M7.3 7.3L5.5 5.5"/></svg>
+        </button>
+      </header>
+
+      <div class="prompt-row">
+        <button type="button" class="play-btn" id="btn-play" aria-label="Hear it again">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.9l10.4-6.5a1 1 0 0 0 0-1.8L9.5 4.6A1 1 0 0 0 8 5.5z"/></svg>
+          <span class="play-wave" aria-hidden="true"></span>
+        </button>
+        <div class="prompt" aria-live="polite">
+          <span class="prompt-sing">sing</span>
+          <span class="prompt-note" id="prompt-note">C</span>
+          <span class="prompt-solfege" id="prompt-solfege">do</span>
+        </div>
+      </div>
+
+      <div class="stage" id="stage" data-state="listen">
+        <div class="cue-arrow cue-arrow--up" aria-hidden="true">
+          <svg viewBox="0 0 48 48"><path d="M24 6L8 24h10v16h12V24h10z"/></svg>
+        </div>
+        <div class="buddy-move" id="buddy-move">
+          <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ring-track" cx="60" cy="60" r="56"/>
+            <circle class="ring-fill" id="ring-fill" cx="60" cy="60" r="56" pathLength="100"/>
+          </svg>
+          <div class="buddy-slot buddy-slot--stage" id="stage-buddy" data-mood="listen"></div>
+        </div>
+        <div class="cue-arrow cue-arrow--down" aria-hidden="true">
+          <svg viewBox="0 0 48 48"><path d="M24 42L8 24h10V8h12v16h10z"/></svg>
+        </div>
+      </div>
+
+      <p class="cue" id="cue">Listen...</p>
+
+      <div class="meter" aria-hidden="true">
+        <div class="meter-track">
+          <span class="meter-zone" id="meter-zone"></span>
+          <span class="meter-mid"></span>
+          <span class="meter-marker" id="meter-marker"></span>
+        </div>
+        <div class="meter-labels"><span>&minus;100&cent;</span><span>low &middot; high</span><span>+100&cent;</span></div>
+      </div>
+
+      <div class="actions">
+        <button type="button" class="pill" id="btn-skip">Skip</button>
+        <button type="button" class="pill pill--toggle" id="btn-phones" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="5" height="7" rx="2"/><rect x="16" y="14" width="5" height="7" rx="2"/></svg>
+          <span><b>Headphones?</b> Keep the note playing</span>
+        </button>
+      </div>
+
+      <!-- Success overlay -->
+      <div class="overlay overlay--success" id="overlay-success" hidden>
+        <div class="success-card">
+          <div class="success-stars" id="success-stars"></div>
+          <p class="success-word" id="success-word">Yay!</p>
+        </div>
+        <div class="confetti" id="confetti" aria-hidden="true"></div>
+      </div>
+
+      <!-- Paused (page was hidden) -->
+      <div class="overlay overlay--pause" id="overlay-pause" hidden>
+        <div class="sheet-card">
+          <div class="buddy-slot buddy-slot--small" data-mood="sleepy"></div>
+          <p class="sheet-title">Welcome back!</p>
+          <button type="button" class="btn btn--go" id="btn-resume"><span class="btn-label">Keep singing</span></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Finished -->
+    <section id="screen-finished" class="screen screen--finished" hidden aria-labelledby="finished-title">
+      <div class="buddy-slot buddy-slot--hero" data-mood="happy"></div>
+      <h2 id="finished-title" class="title title--small">You did it!</h2>
+      <p class="finished-total"><svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.9 6 6.6.8-4.9 4.5 1.3 6.5L12 17.2l-5.9 3.2 1.3-6.5L2.5 9.4l6.6-.8z"/></svg><span id="finished-stars">0</span><small>/ <span id="finished-max">30</span></small></p>
+      <p class="finished-msg" id="finished-msg">Super singing!</p>
+      <ol class="results" id="results"></ol>
+      <div class="finished-actions">
+        <button type="button" class="btn btn--go" id="btn-again"><span class="btn-label">Play again</span></button>
+        <button type="button" class="btn btn--soft" id="btn-home">Home</button>
+      </div>
+    </section>
+
+    <!-- 4. Mic help (denied / unsupported) -->
+    <section id="screen-mic" class="screen screen--mic" hidden aria-labelledby="mic-title" data-kind="denied">
+      <div class="buddy-slot buddy-slot--hero" data-mood="oo"></div>
+      <h2 id="mic-title" class="title title--small">I can't hear you!</h2>
+      <div class="mic-denied">
+        <p>Tune Buddy needs the microphone to hear you sing. Ask a grown-up to switch it on:</p>
+        <ol class="steps">
+          <li>In Safari, tap <b>aA</b> in the address bar, then <b>Website Settings</b>, then set <b>Microphone</b> to <b>Allow</b>.</li>
+          <li>Or open <b>Settings</b> &rsaquo; <b>Safari</b> &rsaquo; <b>Microphone</b> and choose <b>Allow</b> (or Ask).</li>
+          <li>On other browsers, tap the lock or site icon next to the address and allow the microphone.</li>
+        </ol>
+      </div>
+      <div class="mic-unsupported">
+        <p>This browser can't use the microphone here. Try Safari on iPhone or iPad, or Chrome, and make sure the address starts with <b>https://</b>.</p>
+      </div>
+      <div class="mic-error">
+        <p>Something went wrong starting the microphone. Check no other app is using it, then try again.</p>
+      </div>
+      <div class="finished-actions">
+        <button type="button" class="btn btn--go" id="btn-mic-retry"><span class="btn-label">Try again</span></button>
+        <button type="button" class="btn btn--soft" id="btn-mic-home">Home</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Settings sheet -->
+  <div class="overlay overlay--sheet" id="sheet" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <p class="sheet-title" id="sheet-title">Settings</p>
+      <fieldset class="picker">
+        <legend>How tricky?</legend>
+        <div class="seg seg--3">
+          <label class="seg-opt"><input type="radio" name="sheet-difficulty" value="easy"><span>Easy</span></label>
+          <label class="seg-opt"><input type="radio" name="sheet-difficulty" value="normal"><span>Normal</span></label>
+          <label class="seg-opt"><input type="radio" name="sheet-difficulty" value="tricky"><span>Tricky</span></label>
+        </div>
+      </fieldset>
+      <label class="switch-row">
+        <span><b>Headphones</b><small>Keep the note playing while you sing</small></span>
+        <input type="checkbox" class="switch" id="set-phones">
+      </label>
+      <label class="switch-row">
+        <span><b>Show note names</b><small>Letters like C, D, E and do re mi</small></span>
+        <input type="checkbox" class="switch" id="set-names">
+      </label>
+      <button type="button" class="btn btn--go" id="btn-sheet-done"><span class="btn-label">Done</span></button>
+    </div>
+  </div>
+
+  <!-- Buddy character, cloned into every .buddy-slot -->
+  <template id="buddy-tpl">
+    <svg class="buddy" viewBox="0 0 200 200" aria-hidden="true">
+      <g class="buddy-body">
+        <path class="buddy-shape" d="M100 18c34 0 68 18 76 52 9 37-4 76-34 96-26 17-63 18-90 1C21 147 12 112 20 78 28 42 62 18 100 18z"/>
+        <ellipse class="buddy-shine" cx="70" cy="50" rx="24" ry="12" transform="rotate(-24 70 50)"/>
+        <ellipse class="buddy-cheek" cx="56" cy="118" rx="13" ry="8"/>
+        <ellipse class="buddy-cheek" cx="144" cy="118" rx="13" ry="8"/>
+        <!-- eyes -->
+        <g class="face face--sleepy">
+          <path class="stroke" d="M56 94q12 9 24 0M120 94q12 9 24 0"/>
+          <path class="zzz" d="M150 40h12l-12 14h12M168 22h8l-8 9h8"/>
+        </g>
+        <g class="face face--listen">
+          <ellipse class="eye" cx="70" cy="90" rx="9" ry="11"/>
+          <ellipse class="eye" cx="130" cy="90" rx="9" ry="11"/>
+          <circle class="glint" cx="73" cy="86" r="3"/>
+          <circle class="glint" cx="133" cy="86" r="3"/>
+        </g>
+        <g class="face face--oo">
+          <ellipse class="eye" cx="70" cy="88" rx="11" ry="13"/>
+          <ellipse class="eye" cx="130" cy="88" rx="11" ry="13"/>
+          <circle class="glint" cx="74" cy="83" r="3.5"/>
+          <circle class="glint" cx="134" cy="83" r="3.5"/>
+          <path class="stroke brow" d="M58 68q12-7 24-2M118 66q12-5 24 2"/>
+        </g>
+        <g class="face face--happy">
+          <path class="stroke" d="M56 96q14-16 28 0M116 96q14-16 28 0"/>
+        </g>
+        <!-- mouths -->
+        <path class="mouth mouth--sleepy stroke" d="M90 128q10 5 20 0"/>
+        <path class="mouth mouth--listen stroke" d="M86 124q14 12 28 0"/>
+        <ellipse class="mouth mouth--oo" cx="100" cy="130" rx="11" ry="14"/>
+        <g class="mouth mouth--happy">
+          <path class="mouth-open" d="M70 118h60q-4 34-30 34t-30-34z"/>
+          <path class="tongue" d="M86 142q14-10 28 0q-6 10-14 10t-14-10z"/>
+        </g>
+      </g>
+    </svg>
+  </template>
+</body>
+</html>
