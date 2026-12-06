@@ -37,9 +37,10 @@
       <form class="pickers" id="welcome-form" onsubmit="return false">
         <fieldset class="picker">
           <legend>What to sing</legend>
-          <div class="seg seg--2">
-            <label class="seg-opt"><input type="radio" name="mode" value="notes"><span>One note</span></label>
-            <label class="seg-opt"><input type="radio" name="mode" value="tunes"><span>Little tunes</span></label>
+          <div class="seg seg--3">
+            <label class="seg-opt"><input type="radio" name="mode" value="notes"><span>One<br>note</span></label>
+            <label class="seg-opt"><input type="radio" name="mode" value="tunes"><span>Little<br>tunes</span></label>
+            <label class="seg-opt"><input type="radio" name="mode" value="songs"><span>My<br>songs</span></label>
           </div>
         </fieldset>
         <fieldset class="picker">
@@ -62,7 +63,7 @@
 
       <button type="button" class="btn btn--go" id="btn-start">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.6a3.9 3.9 0 1 0 2 3.4V7h4V3z"/></svg>
-        <span class="btn-label">Let's sing!</span>
+        <span class="btn-label" id="btn-start-label">Let's sing!</span>
       </button>
       <p class="fineprint">Tune Buddy needs the microphone to hear you. A quiet room helps.</p>
     </section>
@@ -86,6 +87,10 @@
       </header>
 
       <p class="tune-key" id="tune-key" hidden>in <b id="tune-key-name">C</b> major</p>
+      <p class="song-head" id="song-head" hidden>
+        <span class="song-title" id="song-title">My song</span>
+        <span class="song-key" id="song-key">in <b id="song-key-name">C</b> major</span>
+      </p>
 
       <div class="prompt-row">
         <button type="button" class="play-btn" id="btn-play" aria-label="Hear it again">
@@ -142,7 +147,7 @@
       <div class="actions">
         <button type="button" class="pill pill--dark" id="btn-hear" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.9l10.4-6.5a1 1 0 0 0 0-1.8L9.5 4.6A1 1 0 0 0 8 5.5z"/></svg>
-          <span>Hear the tune</span>
+          <span id="btn-hear-label">Hear the tune</span>
         </button>
         <button type="button" class="pill" id="btn-skip">Skip</button>
         <button type="button" class="pill pill--toggle" id="btn-phones" aria-pressed="false">
@@ -174,12 +179,79 @@
     <section id="screen-finished" class="screen screen--finished" hidden aria-labelledby="finished-title">
       <div class="buddy-slot buddy-slot--hero" data-mood="happy"></div>
       <h2 id="finished-title" class="title title--small">You did it!</h2>
+      <p class="finished-song" id="finished-song" hidden></p>
       <p class="finished-total"><svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.9 6 6.6.8-4.9 4.5 1.3 6.5L12 17.2l-5.9 3.2 1.3-6.5L2.5 9.4l6.6-.8z"/></svg><span id="finished-stars">0</span><small>/ <span id="finished-max">30</span></small></p>
       <p class="finished-msg" id="finished-msg">Super singing!</p>
       <ol class="results" id="results"></ol>
       <div class="finished-actions">
-        <button type="button" class="btn btn--go" id="btn-again"><span class="btn-label">Play again</span></button>
+        <button type="button" class="btn btn--go" id="btn-again"><span class="btn-label" id="btn-again-label">Play again</span></button>
+        <button type="button" class="btn btn--soft" id="btn-finished-songs" hidden>Songs</button>
         <button type="button" class="btn btn--soft" id="btn-home">Home</button>
+      </div>
+    </section>
+
+    <!-- My songs: the list -->
+    <section id="screen-songs" class="screen screen--songs" hidden aria-labelledby="songs-title">
+      <div class="buddy-slot buddy-slot--small" data-mood="happy"></div>
+      <h2 id="songs-title" class="title title--small">My songs</h2>
+      <p class="songs-empty" id="songs-empty" hidden>Type in the words and notes of a song you know. It stays on this phone.</p>
+      <ul class="song-list" id="song-list"></ul>
+      <div class="finished-actions">
+        <button type="button" class="btn btn--go" id="btn-song-add">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+          <span class="btn-label">Add a song</span>
+        </button>
+        <button type="button" class="btn btn--soft" id="btn-songs-home">Home</button>
+      </div>
+    </section>
+
+    <!-- Song editor (for grown-ups) -->
+    <section id="screen-editor" class="screen screen--editor" hidden aria-labelledby="editor-title">
+      <header class="editor-head">
+        <p class="editor-kicker" id="editor-kicker">New song</p>
+        <h2 id="editor-title" class="editor-title">New song</h2>
+        <p class="editor-note" id="editor-note" hidden></p>
+      </header>
+
+      <details class="help" id="editor-help">
+        <summary>How to type a song</summary>
+        <div class="help-body">
+          <p>Copy the notes and words from your sheet music. A line of the song is two rows:
+            the <b>notes</b>, then the <b>words</b> under them. Leave an empty row between song lines.</p>
+          <pre class="help-example">title: My song
+tempo: 100
+
+G4 A4 B4:2
+Hel-lo friend</pre>
+          <ul>
+            <li>A note is a letter and an octave: <code>C4</code> is middle C. Sharps and flats: <code>F#4</code>, <code>Bb3</code>.</li>
+            <li><code>:2</code> holds a note for 2 beats (<code>:0.5</code> is half a beat). No number means 1 beat.</li>
+            <li><code>r</code> is a rest (<code>r:2</code> for 2 beats). Rests get no word.</li>
+            <li>Split words into syllables with <code>-</code>, one syllable per note: <code>Hel-lo</code>.</li>
+            <li>A lone <code>_</code> means the note keeps the syllable before it.</li>
+            <li>Lines starting with <code>//</code> are notes to yourself and are ignored.</li>
+            <li><b>Written in</b> is the key of your sheet music. <b>Sing in</b> moves the song to a key that suits your child's voice.</li>
+          </ul>
+        </div>
+      </details>
+
+      <div class="key-pickers">
+        <label class="key-pick"><span>Written in</span><select id="editor-from"></select></label>
+        <label class="key-pick"><span>Sing in</span><select id="editor-to"></select></label>
+      </div>
+      <p class="key-shift" id="editor-shift" hidden></p>
+
+      <label class="sr-only" for="editor-text">Song text</label>
+      <textarea id="editor-text" class="editor-text" rows="12" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false"
+        placeholder="title: My song&#10;tempo: 100&#10;&#10;G4 A4 B4:2&#10;Hel-lo friend"></textarea>
+
+      <div class="preview" id="editor-preview" aria-live="polite"></div>
+
+      <p class="editor-msg" id="editor-msg" role="alert" hidden></p>
+      <div class="editor-actions">
+        <button type="button" class="btn btn--go" id="btn-editor-save"><span class="btn-label">Save</span></button>
+        <button type="button" class="btn btn--soft" id="btn-editor-cancel">Cancel</button>
+        <button type="button" class="btn btn--soft btn--danger" id="btn-editor-delete" hidden>Delete</button>
       </div>
     </section>
 

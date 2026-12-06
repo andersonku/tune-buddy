@@ -5,12 +5,13 @@ import { unlockAudio } from './audio/context.js';
 import { NOTE_NAMES, RANGES, centsOff, midiToFreq, noteName, pickNotes } from './audio/notes.js';
 import { playNote, playPhrase, playChime, stopAll } from './audio/tone.js';
 import { startListening } from './audio/pitch.js';
-import { pickTunes, solfegeFor } from './audio/phrases.js';
+import { keyName as keyNameOf, pickTunes, solfegeFor } from './audio/phrases.js';
 import { createGame, TOLERANCE, NOTE_HOLD_MS } from './game.js';
+import { parseSong, keyShift, EXAMPLE_SONG_TEXT, loadSongs, saveSong, deleteSong } from './songs.js';
 
 const NOTES_PER_GAME = 10;
 const TUNES_PER_GAME = 6;
-const MODES = ['notes', 'tunes'];
+const MODES = ['notes', 'tunes', 'songs'];
 const HOLD_MS = 1200;
 const TONE_SECONDS = 1.5;
 const CHIP_TONE_SECONDS = 1;
@@ -28,6 +29,19 @@ const SOLFEGE = { C: 'do', D: 're', E: 'mi', F: 'fa', G: 'sol', A: 'la', B: 'ti'
 const STAR_PATH = 'M12 2.6l2.9 6 6.6.8-4.9 4.5 1.3 6.5L12 17.2l-5.9 3.2 1.3-6.5L2.5 9.4l6.6-.8z';
 const CONFETTI_COLOURS = ['#FFC233', '#CBB8F7', '#A9E8CB', '#FF9DB0', '#BFE2FF', '#FF8A5B'];
 const SETTINGS_KEY = 'tuneBuddy.settings.v1';
+// My songs: each song line is one tune in the game.
+const SONG_HOLD_MS = 600;
+const DEFAULT_TEMPO = 100;
+const PREVIEW_DEBOUNCE_MS = 200;
+const PREVIEW_LINES = 2;
+const CHIPS_PER_ROW = 6; // song lines wrap onto rows of at most this many chips
+const EXAMPLE_ID = 'example';
+// The 12 keys for "Written in" / "Sing in": [text written into the song, label shown].
+const KEY_CHOICES = [
+  ['C', 'C'], ['Db', 'D♭'], ['D', 'D'], ['Eb', 'E♭'], ['E', 'E'], ['F', 'F'],
+  ['F#', 'F♯ / G♭'], ['G', 'G'], ['Ab', 'A♭'], ['A', 'A'], ['Bb', 'B♭'], ['B', 'B'],
+];
+const HEADER_LINE = /^\s*(title|from|to|tempo|transpose)\s*:(.*)$/i;
 
 const params = new URLSearchParams(location.search);
 const DEMO = params.has('demo');
@@ -41,6 +55,8 @@ const el = {
     sing: $('screen-sing'),
     finished: $('screen-finished'),
     mic: $('screen-mic'),
+    songs: $('screen-songs'),
+    editor: $('screen-editor'),
   },
   start: $('btn-start'),
   close: $('btn-close'),
@@ -95,6 +111,31 @@ const el = {
   dDelta: $('d-delta'),
   dMic: $('d-mic'),
   dMicBar: $('d-mic-bar'),
+  startLabel: $('btn-start-label'),
+  hearLabel: $('btn-hear-label'),
+  songHead: $('song-head'),
+  songTitle: $('song-title'),
+  songKey: $('song-key'),
+  songKeyName: $('song-key-name'),
+  againLabel: $('btn-again-label'),
+  finishedSong: $('finished-song'),
+  finishedSongs: $('btn-finished-songs'),
+  songList: $('song-list'),
+  songsEmpty: $('songs-empty'),
+  songAdd: $('btn-song-add'),
+  songsHome: $('btn-songs-home'),
+  editorKicker: $('editor-kicker'),
+  editorTitle: $('editor-title'),
+  editorNote: $('editor-note'),
+  editorFrom: $('editor-from'),
+  editorTo: $('editor-to'),
+  editorShift: $('editor-shift'),
+  editorText: $('editor-text'),
+  editorPreview: $('editor-preview'),
+  editorMsg: $('editor-msg'),
+  editorSave: $('btn-editor-save'),
+  editorCancel: $('btn-editor-cancel'),
+  editorDelete: $('btn-editor-delete'),
 };
 
 // ---------- settings (persisted) ----------
@@ -104,11 +145,12 @@ const settings = {
   difficulty: 'normal',
   headphones: false,
   showNames: true,
-  mode: 'notes', // 'notes' | 'tunes'
+  mode: 'notes', // 'notes' | 'tunes' | 'songs'
   details: false, // grown-up details panel
 };
 
 // Saved settings from before part 2 have no mode/details: the defaults above apply.
+// Same key since part 1; 'songs' (part 3) is just one more accepted mode value.
 function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
@@ -136,7 +178,8 @@ function saveSettings() {
 const state = {
   screen: 'welcome',
   game: null,
-  tunes: null, // tune mode: the round from pickTunes (key names, degrees)
+  tunes: null, // tune mode: the round from pickTunes (key names, degrees), or one tune per song line
+  song: null, // song mode: { id, text, song } being sung (id is EXAMPLE_ID for the built-in example)
   mic: null, // { stop() } from startListening
   tone: null, // { stop(), done } from playNote / playPhrase
   toneToken: 0,
@@ -157,6 +200,7 @@ const state = {
 };
 
 const isTunes = () => !!state.game && state.game.mode === 'tunes';
+const isSong = () => isTunes() && !!state.song;
 const detailsOn = () => DEBUG || settings.details;
 
 // ---------- buddy character ----------
@@ -184,6 +228,7 @@ function goHome() {
   stopEverything();
   state.game = null;
   state.tunes = null;
+  state.song = null;
   syncWelcomeForm();
   show('welcome');
 }
@@ -310,15 +355,18 @@ function playPrompt() {
 }
 
 // Tune mode: play the whole tune, lighting each chip as its note starts. Never sustained.
+// A song line plays at the song's tempo, with its rests (the chip lights up karaoke style).
 function playTune() {
-  const { notes } = state.game.current;
+  const { notes, tune } = state.game.current;
   if (!notes.length) return;
   stopTone();
   const token = state.toneToken;
   state.cents = null;
+  const timing = isSong() && tune ? songTiming(tune, state.song.song.tempo) : null;
   let handle;
   try {
     handle = playPhrase(notes, {
+      ...(timing ? { durations: timing.durations, restsBefore: timing.restsBefore } : {}),
       onNote: (i) => {
         if (token === state.toneToken) lightChip(i);
       },
@@ -328,7 +376,7 @@ function playTune() {
     return;
   }
   el.hear.classList.add('is-playing');
-  trackTone(handle, notes.length * PHRASE_STEP_MS + RELEASE_MS, {
+  trackTone(handle, (timing ? timing.ms : notes.length * PHRASE_STEP_MS) + RELEASE_MS, {
     button: el.play,
     onDone: () => {
       el.hear.classList.remove('is-playing');
@@ -366,7 +414,11 @@ function hearingTone(now) {
 function newGame() {
   const range = RANGES[settings.range] || RANGES.kid;
   const toleranceCents = TOLERANCE[settings.difficulty] ?? TOLERANCE.normal;
-  if (settings.mode === 'tunes') {
+  if (state.song) {
+    // A song is sung as written (after its from/to shift): the voice range picker does not apply.
+    state.tunes = songTunes(state.song.song);
+    state.game = createGame({ tunes: state.tunes, noteHoldMs: SONG_HOLD_MS, toleranceCents });
+  } else if (settings.mode === 'tunes') {
     state.tunes = pickTunes(TUNES_PER_GAME, { range });
     state.game = createGame({ tunes: state.tunes, noteHoldMs: NOTE_HOLD_MS, toleranceCents });
   } else {
@@ -375,13 +427,18 @@ function newGame() {
     state.game = createGame({ notes, holdMs: HOLD_MS, toleranceCents });
   }
   const tunes = isTunes();
+  const song = isSong();
   el.screens.sing.classList.toggle('is-tunes', tunes);
+  el.screens.sing.classList.toggle('is-song', song);
   el.prompt.hidden = tunes;
   el.tune.hidden = !tunes;
-  el.tuneKey.hidden = !tunes || !settings.showNames;
+  el.tuneKey.hidden = !tunes || song || !settings.showNames;
+  el.songHead.hidden = !song;
   el.hear.hidden = !tunes;
+  el.hearLabel.textContent = song ? 'Hear the line' : 'Hear the tune';
   el.phones.hidden = tunes; // headphones stays in settings; tunes never sustain a note
-  el.play.setAttribute('aria-label', tunes ? 'Hear the tune' : 'Hear it again');
+  el.play.setAttribute('aria-label', song ? 'Hear the line' : tunes ? 'Hear the tune' : 'Hear it again');
+  el.close.setAttribute('aria-label', song ? 'Stop and go back to my songs' : 'Stop and go home');
   buildDots(state.game.length);
 }
 
@@ -493,6 +550,10 @@ function finish() {
 }
 
 async function startGame(button) {
+  if (settings.mode === 'songs' && !state.song) {
+    openSongs(); // My songs starts from the list
+    return;
+  }
   if (button) button.disabled = true;
   try {
     await startAudio();
@@ -644,6 +705,12 @@ function syncWelcomeForm() {
   document.querySelectorAll('#welcome-form input[name="mode"]').forEach((input) => {
     input.checked = input.value === settings.mode;
   });
+  syncStartLabel();
+}
+
+// My songs starts from the song list, so the start button says so.
+function syncStartLabel() {
+  setText(el.startLabel, settings.mode === 'songs' ? 'Pick a song' : "Let's sing!");
 }
 
 // ---------- rendering ----------
@@ -682,9 +749,10 @@ function letterNodes(letter) {
   return [letter[0], acc];
 }
 
+// The tune object of the current item (from pickTunes, or a song line from songTunes).
 function currentTune() {
   const game = state.game;
-  return game && state.tunes ? state.tunes[game.current.index] || null : null;
+  return game && state.tunes ? game.current.tune || null : null;
 }
 
 function renderPrompt() {
@@ -711,6 +779,10 @@ function renderPrompt() {
 // ---------- tune mode: key label, "note 2 of 4" line and note chips ----------
 
 function renderTunePrompt() {
+  if (isSong()) {
+    renderSongPrompt();
+    return;
+  }
   const tune = currentTune();
   if (!tune) return;
   const cur = state.game.current;
@@ -723,13 +795,24 @@ function renderTunePrompt() {
 
 function buildChips() {
   const { notes } = state.game.current;
+  const song = isSong();
+  el.chips.classList.toggle('chips--song', song);
+  if (song) el.chips.style.setProperty('--per-row', String(chipsPerRow(notes.length)));
+  else el.chips.style.removeProperty('--per-row');
   const items = notes.map((_, i) => {
     const li = document.createElement('li');
     const chip = document.createElement('button');
     chip.type = 'button';
-    chip.className = 'chip';
+    chip.className = song ? 'chip chip--song' : 'chip';
     const name = document.createElement('span');
     name.className = 'chip-name';
+    // Song chips: the note letter small on top, the syllable big underneath (the kid's text).
+    const extra = [];
+    if (song) {
+      const syl = document.createElement('span');
+      syl.className = 'chip-syl';
+      extra.push(syl);
+    }
     const tick = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     tick.setAttribute('viewBox', '0 0 24 24');
     tick.setAttribute('class', 'chip-tick');
@@ -737,7 +820,7 @@ function buildChips() {
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', 'M5 12.5l4.5 4.5L19 7.5');
     tick.append(path);
-    chip.append(name, tick);
+    chip.append(name, ...extra, tick);
     chip.addEventListener('click', () => playChipNote(i));
     li.append(chip);
     return li;
@@ -748,6 +831,10 @@ function buildChips() {
 function renderChips() {
   const tune = currentTune();
   if (!tune) return;
+  if (isSong()) {
+    renderSongChips(tune);
+    return;
+  }
   const cur = state.game.current;
   const allDone = cur.phase === 'success';
   [...el.chips.children].forEach((li, i) => {
@@ -783,6 +870,176 @@ function popChip(index) {
   void chip.offsetWidth; // restart the animation
   chip.classList.add('is-pop');
   setTimeout(() => chip.classList.remove('is-pop'), CHIP_POP_MS);
+}
+
+// ---------- songs: sing screen pieces ----------
+
+// One tune per song line, for createGame({ tunes }). Extra fields ride along as current.tune.
+function songTunes(song) {
+  const keyName = displayKey(song.toKey) || displayKey(song.fromKey);
+  return song.lines.map((line) => ({
+    notes: line.notes.map((n) => n.midi),
+    keyName,
+    syllables: line.notes.map((n) => String(n.syllable ?? '')),
+    beats: line.notes.map((n) => (Number(n.beats) > 0 ? Number(n.beats) : 1)),
+    rests: Array.isArray(line.rests) ? line.rests : [],
+    words: lineWords(line),
+  }));
+}
+
+// playPhrase timing for a song line: seconds = beats * 60 / tempo. Rests between sung notes
+// become restsBefore; a rest before the first note or after the last is left out so "Hear the
+// line" starts straight away. `ms` is the expected length, used only to bound the mic gate.
+function songTiming(tune, tempo) {
+  const bpm = clamp(Number(tempo) || DEFAULT_TEMPO, 40, 200);
+  const beat = 60 / bpm;
+  const count = tune.notes.length;
+  const durations = tune.beats.map((b) => b * beat);
+  const restsBefore = new Array(count).fill(0);
+  for (const rest of tune.rests) {
+    if (rest && rest.index > 0 && rest.index < count && Number(rest.beats) > 0) {
+      restsBefore[rest.index] += Number(rest.beats) * beat;
+    }
+  }
+  const sum = (list) => list.reduce((a, b) => a + b, 0);
+  const ms = (sum(durations) + sum(restsBefore)) * 1000; // each note's slot includes its gap
+  return { durations, restsBefore, ms };
+}
+
+// The words of a line for display: "Twin-" + "kle" -> "Twinkle"; "~" (held note) adds nothing.
+function lineWords(line) {
+  let out = '';
+  for (const n of line.notes) {
+    const syl = String(n.syllable ?? '').trim();
+    if (!syl || syl === '~' || syl === '_') continue;
+    const joined = /-$/.test(out);
+    out = joined ? out.slice(0, -1) + syl : `${out}${out ? ' ' : ''}${syl}`;
+  }
+  return out.replace(/-$/, '');
+}
+
+// What to sing on the current note, for the cue: the syllable without its hyphen; a held note
+// ("~") uses the syllable it continues.
+function songWord(cur) {
+  const tune = cur.tune;
+  if (!tune) return 'la';
+  for (let i = cur.noteIndex; i >= 0; i -= 1) {
+    const syl = (tune.syllables[i] || '').trim();
+    if (syl && syl !== '~' && syl !== '_') return syl.replace(/-$/, '');
+  }
+  return 'la';
+}
+
+// Up to CHIPS_PER_ROW chips a row, rows balanced (7 notes -> 4 + 3, 12 -> 6 + 6).
+function chipsPerRow(count) {
+  const rows = Math.max(1, Math.ceil(count / CHIPS_PER_ROW));
+  return Math.max(1, Math.ceil(count / rows));
+}
+
+// Long syllables get a smaller font so the chip keeps its width.
+function syllableSize(text) {
+  const len = [...text].length;
+  return len >= 7 ? 'l' : len >= 5 ? 'm' : 's';
+}
+
+function renderSongPrompt() {
+  const cur = state.game.current;
+  const tune = cur.tune;
+  if (!tune) return;
+  setText(el.songTitle, state.song.song.title || 'My song');
+  el.songKey.hidden = !tune.keyName || !settings.showNames;
+  if (tune.keyName) el.songKeyName.replaceChildren(...letterNodes(tune.keyName));
+  setText(el.tuneLine, `Line ${cur.index + 1} of ${state.game.length}`);
+  renderChips();
+}
+
+function renderSongChips(tune) {
+  const cur = state.game.current;
+  const allDone = cur.phase === 'success';
+  [...el.chips.children].forEach((li, i) => {
+    const chip = li.firstElementChild;
+    const [name, syl] = chip.children;
+    const letter = spellIn(cur.notes[i], tune.keyName);
+    const syllable = tune.syllables[i] || '';
+    const done = allDone || i < cur.noteIndex;
+    const current = !allDone && cur.phase !== 'skipped' && i === cur.noteIndex;
+    chip.classList.toggle('is-done', done);
+    chip.classList.toggle('is-current', current);
+    name.hidden = !settings.showNames;
+    if (settings.showNames) name.replaceChildren(...letterNodes(letter));
+    setText(syl, syllable || '♪');
+    syl.dataset.size = syllableSize(syllable);
+    const said = settings.showNames ? `, note ${letter.replace('♯', ' sharp').replace('♭', ' flat')}` : '';
+    const word = syllable === '~' ? 'hold the note' : syllable.replace(/-$/, '');
+    chip.setAttribute(
+      'aria-label',
+      `${word || `Note ${i + 1}`}${said}${done ? ', done' : current ? ', sing this one' : ''}. Tap to hear it.`,
+    );
+  });
+}
+
+// ---------- songs: key names and header lines in the song text ----------
+
+const LETTER_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+
+// "Bb", "b♭", "F#" -> { letter, acc } or null. Accepts what the song format accepts.
+function parseKey(key) {
+  if (typeof key === 'number' && Number.isFinite(key)) return parseKey(keyNameOf(key));
+  const m = /^\s*([A-Ga-g])\s*([#b♯♭]?)\s*$/.exec(String(key ?? ''));
+  if (!m) return null;
+  const acc = m[2] === '#' || m[2] === '♯' ? '♯' : m[2] === 'b' || m[2] === '♭' ? '♭' : '';
+  return { letter: m[1].toUpperCase(), acc };
+}
+
+// Display spelling of a key, e.g. "Eb" -> "E♭" (null if it is not a key).
+function displayKey(key) {
+  const k = parseKey(key);
+  return k ? k.letter + k.acc : null;
+}
+
+// Pitch class of a key name, or -1.
+function keyPc(key) {
+  const k = parseKey(key);
+  if (!k) return -1;
+  return (LETTER_PC[k.letter] + (k.acc === '♯' ? 1 : k.acc === '♭' ? -1 : 0) + 12) % 12;
+}
+
+// The header region: leading header, blank and comment lines. Returns the index of each header
+// key found there and the index of the last header line (-1 if none).
+function readHeader(lines) {
+  const found = {};
+  let last = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const m = HEADER_LINE.exec(line);
+    if (m) {
+      const key = m[1].toLowerCase();
+      if (!(key in found)) found[key] = { index: i, value: m[2].trim() };
+      last = i;
+    } else if (line.trim() !== '' && !/^\s*\/\//.test(line)) {
+      break;
+    }
+  }
+  return { found, last };
+}
+
+function headerValue(text, key) {
+  const { found } = readHeader(text.split(/\r?\n/));
+  return found[key] ? found[key].value : '';
+}
+
+// Rewrite the `key:` header line, or add one after the other header lines (or at the top, with
+// a blank line before the song when the text starts straight with notes). Keeps line endings.
+function setHeader(text, key, value) {
+  const nl = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  const { found, last } = readHeader(lines);
+  const line = `${key}: ${value}`;
+  if (found[key]) lines[found[key].index] = line;
+  else if (last >= 0) lines.splice(last + 1, 0, line);
+  else if (lines.length === 1 && lines[0].trim() === '') return `${line}${nl}`;
+  else lines.splice(0, 0, line, ...(lines[0].trim() !== '' ? [''] : []));
+  return lines.join(nl);
 }
 
 // ---------- grown-up details panel ----------
@@ -880,10 +1137,11 @@ function renderSing() {
   } else if (!recent || state.shownCents === null) {
     stage = 'silent';
     mood = 'sleepy';
+    const word = isSong() ? songWord(cur) : 'la';
     cue =
-      cur.progress > 0 ? 'Keep going! Sing “la”' :
-      cur.noteIndex > 0 ? 'Next note! Sing “la”' :
-      'Your turn! Sing “la”';
+      cur.progress > 0 ? `Keep going! Sing “${word}”` :
+      cur.noteIndex > 0 ? `Next note! Sing “${word}”` :
+      `Your turn! Sing “${word}”`;
   } else {
     const c = fresh ? state.cents : state.shownCents;
     if (Math.abs(c) <= tol) {
@@ -993,7 +1251,17 @@ function renderFinished() {
     'Great try! Let’s sing again!';
 
   const tunes = game.mode === 'tunes';
+  const song = isSong();
   el.results.classList.toggle('is-tunes', tunes);
+  el.results.classList.toggle('is-song', song);
+  el.finishedSong.hidden = !song;
+  el.finishedSongs.hidden = !song;
+  setText(el.againLabel, song ? 'Sing it again' : 'Play again');
+  if (song) {
+    setText(el.finishedSong, state.song.song.title || 'My song');
+    el.results.replaceChildren(...game.results.map((r, i) => songResultRow(r, state.tunes[i], i)));
+    return;
+  }
   if (tunes) {
     el.results.replaceChildren(...game.results.map((r, i) => tuneResultRow(r, state.tunes && state.tunes[i])));
     return;
@@ -1050,6 +1318,374 @@ function tuneResultRow({ notes, stars }, tune) {
   }
   li.append(info, resultStars(stars));
   return li;
+}
+
+// One finished-screen row per song line: its words and stars.
+function songResultRow({ stars }, tune, i) {
+  const li = document.createElement('li');
+  const info = document.createElement('span');
+  info.className = 'res-line';
+  const num = document.createElement('span');
+  num.className = 'res-num';
+  num.textContent = String(i + 1);
+  const words = document.createElement('span');
+  words.className = 'res-words';
+  words.textContent = (tune && tune.words) || `Line ${i + 1}`;
+  info.append(num, words);
+  li.append(info, resultStars(stars));
+  return li;
+}
+
+// ---------- my songs: the list ----------
+
+function songEntries() {
+  const saved = loadSongs()
+    .filter((s) => s && typeof s.text === 'string')
+    .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  return {
+    saved,
+    all: [...saved.map((s) => ({ id: s.id, text: s.text, example: false })), { id: EXAMPLE_ID, text: EXAMPLE_SONG_TEXT, example: true }],
+  };
+}
+
+function safeParse(text) {
+  try {
+    const result = parseSong(text) || {};
+    return {
+      song: result.song || null,
+      errors: Array.isArray(result.errors) ? result.errors : [],
+      warnings: Array.isArray(result.warnings) ? result.warnings : [],
+    };
+  } catch (err) {
+    console.warn('Tune Buddy could not read the song', err);
+    return { song: null, errors: [{ line: 0, message: 'Tune Buddy could not read this song.' }], warnings: [] };
+  }
+}
+
+const singable = (song) => !!song && Array.isArray(song.lines) && song.lines.length > 0;
+
+function openSongs() {
+  stopEverything();
+  state.game = null;
+  state.tunes = null;
+  state.song = null;
+  renderSongList();
+  show('songs');
+}
+
+function renderSongList() {
+  const { saved, all } = songEntries();
+  el.songsEmpty.hidden = saved.length > 0;
+  el.songList.replaceChildren(...all.map(songRow));
+}
+
+function songRow(entry) {
+  const { song } = safeParse(entry.text);
+  const ok = singable(song);
+  const title = (song && song.title) || headerValue(entry.text, 'title') || 'Untitled song';
+  const li = document.createElement('li');
+  li.className = 'song-row';
+
+  const main = document.createElement('button');
+  main.type = 'button';
+  main.className = 'song-main';
+  const icon = document.createElement('span');
+  icon.className = `song-icon${ok ? '' : ' is-fix'}`;
+  icon.setAttribute('aria-hidden', 'true');
+  icon.innerHTML = ok
+    ? '<svg viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.9l10.4-6.5a1 1 0 0 0 0-1.8L9.5 4.6A1 1 0 0 0 8 5.5z"/></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="M12 7v6M12 16.5v.5"/></svg>';
+  const text = document.createElement('span');
+  text.className = 'song-text';
+  const name = document.createElement('span');
+  name.className = 'song-name';
+  name.textContent = title;
+  const meta = document.createElement('span');
+  meta.className = 'song-meta';
+  if (ok) {
+    const count = song.lines.length;
+    const key = displayKey(song.toKey) || displayKey(song.fromKey);
+    meta.textContent = `${count} line${count === 1 ? '' : 's'}${key ? ` · in ${key}` : ''}`;
+  } else {
+    meta.textContent = 'Needs fixing: tap to edit';
+  }
+  if (entry.example) {
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = 'Example';
+    meta.prepend(tag);
+  }
+  text.append(name, meta);
+  main.append(icon, text);
+  main.setAttribute('aria-label', ok ? `Sing ${title}` : `Fix ${title}`);
+  main.addEventListener('click', () => {
+    if (ok) singSong(entry, song, main);
+    else openEditor(entry);
+  });
+
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'pill song-edit';
+  edit.textContent = 'Edit';
+  edit.setAttribute('aria-label', `Edit ${title}`);
+  edit.addEventListener('click', () => openEditor(entry));
+
+  li.append(main, edit);
+  return li;
+}
+
+// Tap a song: unlock audio and ask for the mic inside this tap, then sing it line by line.
+function singSong(entry, song, button) {
+  state.song = { id: entry.id, text: entry.text, song };
+  startGame(button);
+}
+
+// ---------- my songs: the editor (for grown-ups) ----------
+
+const editor = {
+  id: null, // saved song id; null for a new song or a copy of the example
+  original: '', // text when the editor opened, to spot unsaved changes
+  timer: 0,
+  parsed: null,
+  previewTone: 0,
+};
+
+function buildKeySelects() {
+  for (const select of [el.editorFrom, el.editorTo]) {
+    const none = new Option('—', '');
+    select.replaceChildren(none, ...KEY_CHOICES.map(([value, label]) => new Option(label, value)));
+  }
+}
+
+function openEditor(entry) {
+  stopEverything();
+  state.song = null;
+  const example = !!(entry && entry.example);
+  editor.id = entry && !example ? entry.id : null;
+  editor.original = entry ? entry.text : '';
+  el.editorText.value = editor.original;
+  el.editorKicker.textContent = example ? 'Copy of the example' : entry ? 'Edit song' : 'New song';
+  el.editorNote.hidden = !example;
+  el.editorNote.textContent = example ? 'Saving adds this as a new song. The example stays as it is.' : '';
+  el.editorDelete.hidden = editor.id == null;
+  el.editorMsg.hidden = true;
+  el.screens.editor.querySelector('#editor-help').open = !entry;
+  updatePreview();
+  show('editor');
+}
+
+function scheduledPreview() {
+  clearTimeout(editor.timer);
+  editor.timer = setTimeout(updatePreview, PREVIEW_DEBOUNCE_MS);
+}
+
+function updatePreview() {
+  clearTimeout(editor.timer);
+  const text = el.editorText.value;
+  const parsed = safeParse(text);
+  editor.parsed = parsed;
+  const { song, errors, warnings } = parsed;
+  const title = (song && song.title) || headerValue(text, 'title');
+  setText(el.editorTitle, title || (editor.id == null ? 'New song' : 'Untitled song'));
+  syncKeySelects(text);
+  el.editorMsg.hidden = true;
+
+  const ok = errors.length === 0 && singable(song);
+  el.editorSave.disabled = !ok;
+
+  const parts = [];
+  if (!text.trim()) {
+    parts.push(previewNote('Type the notes and words above. “How to type a song” shows how.'));
+  } else if (errors.length) {
+    parts.push(previewHead(`${errors.length} thing${errors.length === 1 ? '' : 's'} to fix before saving`, 'is-error'));
+    parts.push(issueList(errors, 'preview-errors'));
+  } else if (!singable(song)) {
+    parts.push(previewNote('No song lines yet: add a row of notes with a row of words under it.'));
+  } else {
+    parts.push(previewSummary(song));
+    parts.push(...songTunes(song).slice(0, PREVIEW_LINES).map(previewLine));
+    if (song.lines.length > PREVIEW_LINES) parts.push(previewNote(`…and ${song.lines.length - PREVIEW_LINES} more`));
+  }
+  if (warnings.length && !errors.length) parts.push(issueList(warnings, 'preview-warnings'));
+  el.editorPreview.replaceChildren(...parts);
+}
+
+function previewNote(text) {
+  const p = document.createElement('p');
+  p.className = 'preview-note';
+  p.textContent = text;
+  return p;
+}
+
+function previewHead(text, cls = '') {
+  const p = document.createElement('p');
+  p.className = `preview-head ${cls}`.trim();
+  p.textContent = text;
+  return p;
+}
+
+// "Line 7: message" (the message may already start with the line number).
+function issueList(items, cls) {
+  const ul = document.createElement('ul');
+  ul.className = cls;
+  ul.append(
+    ...items.map(({ line, message }) => {
+      const li = document.createElement('li');
+      const msg = String(message || '');
+      if (line > 0 && !/^line\s+\d+/i.test(msg)) {
+        const b = document.createElement('b');
+        b.textContent = `Line ${line}: `;
+        li.append(b);
+      }
+      li.append(msg);
+      return li;
+    }),
+  );
+  return ul;
+}
+
+function previewSummary(song) {
+  const wrap = document.createElement('div');
+  wrap.className = 'preview-summary';
+  const key = displayKey(song.toKey) || displayKey(song.fromKey);
+  const count = song.lines.length;
+  const tempo = clamp(Number(song.tempo) || DEFAULT_TEMPO, 40, 200);
+  const info = document.createElement('p');
+  info.className = 'preview-head';
+  info.textContent = `${count} line${count === 1 ? '' : 's'}${key ? ` · in ${key} major` : ''} · ${tempo} beats a minute`;
+  const hear = document.createElement('button');
+  hear.type = 'button';
+  hear.className = 'pill pill--small';
+  hear.textContent = 'Hear line 1';
+  hear.addEventListener('click', () => hearPreviewLine(song, hear));
+  wrap.append(info, hear);
+  return wrap;
+}
+
+// A preview line: small chips with the note (and octave) over the syllable.
+function previewLine(tune) {
+  const ol = document.createElement('ol');
+  ol.className = 'preview-chips';
+  ol.append(
+    ...tune.notes.map((midi, i) => {
+      const li = document.createElement('li');
+      const note = document.createElement('span');
+      note.className = 'pc-note';
+      note.append(...letterNodes(spellIn(midi, tune.keyName)), String(Math.floor(midi / 12) - 1));
+      const syl = document.createElement('span');
+      syl.className = 'pc-syl';
+      syl.textContent = tune.syllables[i] || '♪';
+      li.append(note, syl);
+      return li;
+    }),
+  );
+  return ol;
+}
+
+async function hearPreviewLine(song, button) {
+  try {
+    await unlockAudio();
+  } catch {
+    /* may stay muted */
+  }
+  if (state.screen !== 'editor') return;
+  const tune = songTunes(song)[0];
+  if (!tune) return;
+  stopTone();
+  const token = state.toneToken;
+  const chips = el.editorPreview.querySelector('.preview-chips');
+  const light = (i) => {
+    if (!chips) return;
+    [...chips.children].forEach((li, n) => li.classList.toggle('is-lit', n === i));
+  };
+  const { durations, restsBefore } = songTiming(tune, song.tempo);
+  try {
+    state.tone = playPhrase(tune.notes, {
+      durations,
+      restsBefore,
+      onNote: (i) => {
+        if (token === state.toneToken) light(i);
+      },
+    });
+  } catch (err) {
+    console.warn('Tune Buddy could not play the line', err);
+    return;
+  }
+  button.classList.add('is-playing');
+  Promise.resolve(state.tone && state.tone.done)
+    .catch(() => {})
+    .then(() => {
+      button.classList.remove('is-playing');
+      if (token === state.toneToken) light(-1);
+    });
+}
+
+// Pickers mirror the from:/to: header lines (blank when there is none).
+function syncKeySelects(text) {
+  for (const [select, key] of [[el.editorFrom, 'from'], [el.editorTo, 'to']]) {
+    const pc = keyPc(headerValue(text, key));
+    const value = pc < 0 ? '' : KEY_CHOICES[pc][0];
+    if (select.value !== value) select.value = value;
+  }
+  const from = headerValue(text, 'from');
+  const to = headerValue(text, 'to');
+  let shift = null;
+  if (keyPc(from) >= 0 && keyPc(to) >= 0) {
+    try {
+      shift = keyShift(from, to);
+    } catch {
+      shift = null;
+    }
+  }
+  el.editorShift.hidden = !Number.isFinite(shift);
+  if (Number.isFinite(shift)) {
+    const n = Math.abs(shift);
+    el.editorShift.textContent =
+      shift === 0 ? 'Sung as written.' :
+      `Sung ${n} half-step${n === 1 ? '' : 's'} ${shift > 0 ? 'higher' : 'lower'} than written.`;
+  }
+}
+
+// A picker writes its header line. If the other one is missing, it gets the same key, so the
+// song only moves once both are set the way the grown-up wants.
+function onKeyPicked(key, select) {
+  const value = select.value;
+  if (!value) {
+    syncKeySelects(el.editorText.value);
+    return;
+  }
+  const other = key === 'from' ? 'to' : 'from';
+  let text = setHeader(el.editorText.value, key, value);
+  if (keyPc(headerValue(text, other)) < 0) text = setHeader(text, other, value);
+  el.editorText.value = text;
+  updatePreview();
+}
+
+function saveEditor() {
+  updatePreview();
+  if (el.editorSave.disabled) return;
+  const text = el.editorText.value; // exactly as typed
+  const id = saveSong(editor.id != null ? { id: editor.id, text } : { text });
+  const stored = loadSongs().some((s) => s && s.id === id && s.text === text);
+  if (!stored) {
+    el.editorMsg.textContent = 'This phone did not let Tune Buddy save. Private browsing can block saving.';
+    el.editorMsg.hidden = false;
+    return;
+  }
+  openSongs();
+}
+
+function deleteEditorSong() {
+  if (editor.id == null) return;
+  const title = el.editorTitle.textContent || 'this song';
+  if (!confirm(`Delete “${title}”? This can’t be undone.`)) return;
+  deleteSong(editor.id);
+  openSongs();
+}
+
+function cancelEditor() {
+  if (el.editorText.value !== editor.original && !confirm('Leave without saving your changes?')) return;
+  openSongs();
 }
 
 // ---------- demo mode (?demo): a pretend child instead of the mic ----------
@@ -1110,11 +1746,18 @@ function wire() {
       if (input.name === 'difficulty') settings.difficulty = input.value;
       if (input.name === 'mode' && MODES.includes(input.value)) settings.mode = input.value;
       saveSettings();
+      syncStartLabel();
     });
   });
 
-  el.start.addEventListener('click', () => startGame(el.start));
-  el.close.addEventListener('click', goHome);
+  el.start.addEventListener('click', () => {
+    if (settings.mode === 'songs') openSongs();
+    else startGame(el.start);
+  });
+  el.close.addEventListener('click', () => {
+    if (isSong()) openSongs();
+    else goHome();
+  });
   el.gear.addEventListener('click', openSheet);
   el.play.addEventListener('click', () => {
     if (!state.game || state.busy) return;
@@ -1129,6 +1772,16 @@ function wire() {
 
   el.again.addEventListener('click', () => startGame(el.again));
   el.home.addEventListener('click', goHome);
+  el.finishedSongs.addEventListener('click', openSongs);
+
+  el.songAdd.addEventListener('click', () => openEditor(null));
+  el.songsHome.addEventListener('click', goHome);
+  el.editorText.addEventListener('input', scheduledPreview);
+  el.editorFrom.addEventListener('change', () => onKeyPicked('from', el.editorFrom));
+  el.editorTo.addEventListener('change', () => onKeyPicked('to', el.editorTo));
+  el.editorSave.addEventListener('click', saveEditor);
+  el.editorCancel.addEventListener('click', cancelEditor);
+  el.editorDelete.addEventListener('click', deleteEditorSong);
   el.micRetry.addEventListener('click', () => startGame(el.micRetry));
   el.micHome.addEventListener('click', goHome);
   el.resume.addEventListener('click', resumeFromPause);
@@ -1174,6 +1827,7 @@ function registerServiceWorker() {
 }
 
 loadSettings();
+buildKeySelects();
 mountBuddies();
 syncWelcomeForm();
 syncPhonesUi();

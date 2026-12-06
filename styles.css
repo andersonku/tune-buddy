@@ -70,7 +70,21 @@ body {
 
 button,
 input,
-label { font: inherit; color: inherit; }
+label,
+select,
+textarea { font: inherit; color: inherit; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 button {
   touch-action: manipulation;
@@ -402,6 +416,7 @@ svg { display: block; }
   margin: 0;
   padding: 0;
   list-style: none;
+  overflow: hidden; /* a long song has many lines: dots shrink, never widen the page */
 }
 .dots li {
   flex: 0 1 14px;
@@ -769,11 +784,100 @@ svg { display: block; }
   100% { transform: scale(1); }
 }
 
+/* ---------- my songs: sing screen (title + key, chips with the syllable as the main text) ---------- */
+
+.song-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.song-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 19px;
+  font-weight: 900;
+}
+.song-key {
+  flex: none;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lavender) 40%, var(--card));
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+.song-key b { color: var(--ink); font-weight: 900; }
+
+/* Rows of at most 6 chips (set in --per-row by app.js); each chip takes an equal share of the
+   row, between 40 and 76 px, so a 12-note line is two rows of 6 at 375 px. */
+.chips--song {
+  --gap: 6px;
+  flex-wrap: wrap;
+  gap: 8px var(--gap);
+  width: 100%;
+  min-height: 60px;
+}
+.chips--song li {
+  width: calc((100% - (var(--per-row, 6) - 1) * var(--gap)) / var(--per-row, 6) - 0.5px);
+  min-width: 40px;
+  max-width: 76px;
+}
+.chip.chip--song {
+  width: 100%;
+  height: auto;
+  min-height: 58px;
+  padding: 5px 2px 6px;
+  border-radius: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-family: var(--font);
+  font-style: normal;
+  font-size: 16px;
+}
+.chip--song .chip-name {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink-soft);
+}
+.chip--song .chip-syl {
+  max-width: 100%;
+  font-size: 20px;
+  font-weight: 900;
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+}
+.chip--song .chip-syl[data-size="m"] { font-size: 16px; }
+.chip--song .chip-syl[data-size="l"] { font-size: 13px; }
+.chip.chip--song.is-current { width: 100%; height: auto; font-size: 16px; }
+.chip--song.is-current .chip-name,
+.chip--song.is-done .chip-name { color: rgba(255, 255, 255, 0.8); }
+.chip--song.is-lit .chip-name { color: var(--ink); }
+.chip.chip--song.is-lit { transform: scale(1.06); }
+.chip--song .chip-tick { top: -7px; right: -7px; }
+
 /* Tunes add the key label and chips: give the buddy a little less room so it all fits. */
 .screen--sing.is-tunes .stage { min-height: 150px; }
 .screen--sing.is-tunes .buddy-move {
   width: min(50vw, 24vh, 210px);
   width: min(50vw, 24svh, 210px);
+}
+/* Songs have two rows of chips and a title: the buddy gives up a little more. */
+.screen--sing.is-song .stage { min-height: 130px; }
+.screen--sing.is-song .buddy-move {
+  width: min(46vw, 20vh, 190px);
+  width: min(46vw, 20svh, 190px);
 }
 
 /* ---------- grown-up details panel ---------- */
@@ -1031,6 +1135,255 @@ svg { display: block; }
   padding-top: 8px;
 }
 
+/* finished screen for a song: the song title and one row of words per line */
+.finished-song {
+  margin: 0;
+  max-width: 100%;
+  font-size: 19px;
+  font-weight: 800;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.results.is-song li { align-items: flex-start; }
+.results .res-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.results .res-num {
+  flex: none;
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lavender) 40%, var(--card));
+  font-size: 13px;
+  text-align: center;
+  color: var(--ink-soft);
+}
+.results .res-words { min-width: 0; font-size: 17px; line-height: 1.3; overflow-wrap: anywhere; }
+.results.is-song .res-stars { padding-top: 2px; flex: none; }
+
+/* ---------- my songs: the list ---------- */
+
+.screen--songs { gap: 14px; justify-content: flex-start; }
+.screen--songs .buddy-slot--small { width: 96px; }
+.songs-empty {
+  margin: 0;
+  max-width: 32ch;
+  font-size: 18px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--ink-soft);
+}
+.song-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.song-row { display: flex; gap: 8px; align-items: stretch; min-width: 0; }
+.song-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 68px;
+  padding: 10px 14px;
+  border-radius: 22px;
+  background: var(--card);
+  border: 2.5px solid var(--line);
+  text-align: left;
+  transition: transform 0.12s ease;
+}
+.song-main:active { transform: scale(0.97); }
+.song-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+.song-icon svg { width: 22px; height: 22px; margin-left: 3px; fill: var(--sun); }
+.song-icon.is-fix { background: var(--peach); }
+.song-icon.is-fix svg { margin: 0; fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
+.song-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.song-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 19px;
+  font-weight: 800;
+}
+.song-meta { font-size: 14px; font-weight: 700; color: var(--ink-soft); }
+.tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--sun);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink);
+  vertical-align: 1px;
+}
+.song-edit { flex: none; min-height: 68px; padding: 0 16px; font-size: 16px; }
+.screen--songs .finished-actions { width: 100%; }
+
+/* ---------- my songs: the editor (grown-ups; plainer and denser) ---------- */
+
+.screen--editor { gap: 12px; align-items: stretch; justify-content: flex-start; }
+.editor-head { text-align: center; }
+.editor-kicker {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+.editor-title {
+  margin: 2px 0 0;
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.editor-note { margin: 4px 0 0; font-size: 14px; color: var(--ink-soft); }
+
+.help {
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--card) 85%, transparent);
+  border: 2px solid var(--line);
+  font-size: 15px;
+}
+.help summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.help-body { padding: 0 14px 12px; }
+.help-body p { margin: 0 0 8px; }
+.help-body ul { margin: 8px 0 0; padding-left: 20px; }
+.help-body li + li { margin-top: 4px; }
+.help code,
+.help-example {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 14px;
+}
+.help code { padding: 0 3px; border-radius: 4px; background: var(--cream-deep); }
+.help-example {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--cream-deep);
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.key-pickers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.key-pick { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.key-pick > span {
+  padding-left: 4px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+.key-pick select {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 12px;
+  border-radius: 14px;
+  border: 2.5px solid var(--line);
+  background: var(--card);
+  font-size: 17px; /* 16px or more: iOS does not zoom */
+  font-weight: 800;
+}
+.key-shift { margin: -4px 0 0; font-size: 14px; color: var(--ink-soft); text-align: center; }
+
+/* The text area must work with the iOS keyboard up: no fixed body height, real text selection
+   (the body turns selection off for the kid screens) and 16px+ text so Safari does not zoom. */
+.editor-text {
+  display: block;
+  width: 100%;
+  min-height: 220px;
+  height: 38vh;
+  height: 38svh;
+  padding: 12px 14px;
+  border-radius: 18px;
+  border: 2.5px solid var(--line);
+  background: var(--card);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 16px;
+  line-height: 1.5;
+  resize: vertical;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+.editor-text:focus { outline: 3px solid var(--buddy-dark); outline-offset: 2px; }
+.editor-text::placeholder { color: color-mix(in srgb, var(--ink-soft) 70%, transparent); }
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 18px;
+  border: 2px dashed var(--line);
+  background: color-mix(in srgb, var(--card) 70%, transparent);
+  font-size: 15px;
+}
+.preview-note,
+.preview-head { margin: 0; font-weight: 700; color: var(--ink-soft); }
+.preview-head.is-error { color: #B4432B; }
+.preview-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.preview-errors,
+.preview-warnings { margin: 0; padding-left: 20px; }
+.preview-errors li { color: #B4432B; }
+.preview-warnings li { color: #8A5A00; }
+.preview-errors li + li,
+.preview-warnings li + li { margin-top: 4px; }
+.preview-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.preview-chips li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 38px;
+  padding: 3px 5px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 2px solid var(--lavender);
+  line-height: 1.15;
+  transition: background-color 0.1s ease;
+}
+.preview-chips li.is-lit { background: var(--sun); border-color: var(--ink); }
+.pc-note { font-size: 12px; color: var(--ink-soft); font-weight: 700; }
+.pc-syl { font-size: 15px; font-weight: 800; }
+
+.pill--small { min-height: 40px; padding: 0 14px; font-size: 15px; }
+.pill--small.is-playing { background: var(--sun); border-color: var(--ink); }
+
+.editor-msg { margin: 0; font-weight: 700; color: #B4432B; text-align: center; }
+.editor-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; padding-bottom: 8px; }
+.editor-actions .btn { flex: 1 1 130px; min-width: 0; padding: 0 18px; }
+.editor-actions .btn--go[disabled] { cursor: not-allowed; opacity: 0.4; }
+.btn--danger { color: #B4432B; border-color: #F2C4B6; }
+
 /* ---------- mic help ---------- */
 
 .screen--mic { justify-content: center; gap: 14px; text-align: center; }
@@ -1066,10 +1419,13 @@ svg { display: block; }
   .screen--welcome .seg-opt span { min-height: 56px; }
   .pickers { gap: 10px; }
   .screen--sing.is-tunes .stage { min-height: 140px; }
+  .screen--sing.is-song .stage { min-height: 120px; }
+  .chip.chip--song { min-height: 52px; }
 }
 
 @media (max-width: 360px) {
   .pill--toggle span { font-size: 13px; }
+  .screen--welcome .seg-opt span { font-size: 16px; }
   .results { grid-template-columns: 1fr; }
 }
 

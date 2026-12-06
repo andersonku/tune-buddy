@@ -390,3 +390,72 @@ test('playNote keeps its sound: envelope and voice unchanged', async () => {
   handle.stop();
   assert.equal(await settled(handle.done), true);
 });
+
+// playPhrase with per-note durations and rests (song lines).
+const near = (a, b, label) => assert.ok(Math.abs(a - b) < 1e-9, `${label}: ${a} vs ${b}`);
+const releaseAt = (tri) => tri.dest.dest.gain.events.find((e) => e[0] === 'target' && e[1] === 0)[2];
+
+test('playPhrase durations: each note gets its own slot, legato 0.04 s gap, rests delay', async () => {
+  const { tone, ctx } = await withFakeAudio();
+  const before = ctx.oscillators.length;
+  const calls = [];
+  const durations = [0.15, 0.25, 0.15];
+  const handle = tone.playPhrase([60, 62, 64], {
+    durations,
+    restsBefore: { 1: 0.1 },
+    onNote: (i) => calls.push({ i, at: ctx.currentTime }),
+  });
+  const oscs = ctx.oscillators.slice(before);
+  const triangles = oscs.filter((o) => o.type === 'triangle');
+  assert.equal(triangles.length, 3);
+  const t0 = triangles[0].startAt;
+  const starts = [t0, t0 + 0.15 + 0.1, t0 + 0.15 + 0.1 + 0.25];
+  triangles.forEach((o, i) => {
+    near(o.startAt, starts[i], `note ${i} start`);
+    near(releaseAt(o) - o.startAt, durations[i] - 0.04, `note ${i} sounds for its slot minus the gap`);
+  });
+
+  await handle.done;
+  assert.deepEqual(calls.map((c) => c.i), [0, 1, 2], 'onNote fires once per sung note, in order');
+  calls.forEach(({ i, at }) => {
+    assert.ok(at >= starts[i] - 0.02 && at <= starts[i] + 0.2, `onNote(${i}) at ${at}, note starts ${starts[i]}`);
+  });
+  assert.ok(calls[1].at - calls[0].at >= 0.2, 'the rest delays note 1');
+  const lastEnd = Math.max(...oscs.map((o) => o.stopAt));
+  assert.ok(ctx.currentTime >= lastEnd - 0.02, 'done after the last release');
+});
+
+test('playPhrase restsBefore as an array, also without durations and before the first note', async () => {
+  const { tone, ctx } = await withFakeAudio();
+  const before = ctx.oscillators.length;
+  const calls = [];
+  const handle = tone.playPhrase([60, 62], {
+    noteDuration: 0.1,
+    gap: 0.05,
+    restsBefore: [0.2, 0.1, 5], // a rest after the last note is not played
+    onNote: (i) => calls.push({ i, at: ctx.currentTime }),
+  });
+  const triangles = ctx.oscillators.slice(before).filter((o) => o.type === 'triangle');
+  const lead = triangles[0].startAt - ctx.currentTime;
+  assert.ok(lead > 0.2 && lead < 0.3, `first note waits for its rest (${lead})`);
+  near(triangles[1].startAt - triangles[0].startAt, 0.1 + 0.05 + 0.1, 'step + rest');
+  near(releaseAt(triangles[0]) - triangles[0].startAt, 0.1, 'noteDuration unchanged');
+  assert.equal(await settled(handle.done, 150), false, 'not done during the opening rest');
+  await handle.done;
+  assert.deepEqual(calls.map((c) => c.i), [0, 1]);
+  assert.ok(calls[0].at >= triangles[0].startAt - 0.02, 'onNote(0) waits for the rest');
+});
+
+test('playPhrase durations: explicit gap, bad entries fall back to noteDuration', async () => {
+  const { tone, ctx } = await withFakeAudio();
+  const before = ctx.oscillators.length;
+  const handle = tone.playPhrase([60, 62, 64], { durations: [0.2, 'x', -1], noteDuration: 0.1, gap: 0 });
+  const triangles = ctx.oscillators.slice(before).filter((o) => o.type === 'triangle');
+  const [a, b, c] = triangles;
+  near(releaseAt(a) - a.startAt, 0.2, 'gap 0: sounds for the whole slot');
+  near(b.startAt - a.startAt, 0.2, 'next note starts one slot later');
+  near(releaseAt(b) - b.startAt, 0.1, 'bad entry uses noteDuration');
+  near(c.startAt - b.startAt, 0.1, 'and its slot is noteDuration + gap');
+  handle.stop();
+  assert.equal(await settled(handle.done), true);
+});

@@ -8,6 +8,9 @@ It has two modes:
   in tune.
 - **Little tunes:** 6 short tunes of 3 to 5 notes in one random major key, getting harder as the
   round goes on. The app plays the tune, then the child sings it back one note at a time.
+- **My songs:** a parent types in a song's words and notes, and the child learns it line by line
+  with each syllable under its note. Songs are saved only on that phone. A public-domain example,
+  Twinkle Twinkle Little Star, is built in.
 
 Each note or tune earns up to 3 stars. It is plain HTML, CSS and ES modules, with no build step
 and no runtime dependencies.
@@ -49,6 +52,32 @@ subpath such as `https://<user>.github.io/tune-buddy/`.
 When you change any file the service worker caches, bump `CACHE_VERSION` in `sw.js`. Installed
 copies then fetch the new files on their next launch.
 
+## Typing in a song
+
+In My songs, tap "Add a song". Each song line is two rows: notes, then words. Leave a blank line
+between song lines.
+
+```
+title: My song
+from: Gb
+to: G
+tempo: 100
+
+G4 A4 B4:2
+Hel-lo friend
+```
+
+- Notes are a letter, an optional `#` or `b`, and an octave (`G4`, `F#4`, `Bb3`). Middle C is `C4`.
+  Add `:2` for a note two beats long, `:0.5` for half a beat. `r` is a rest.
+- Words split into syllables on spaces and hyphens, one syllable per note. Use `_` when one
+  syllable is held across two notes.
+- `from` is the key the notes are written in, `to` is the key to sing in. The app shifts the
+  notes for you, so you can copy notes from a G♭ sheet and sing in G.
+- `tempo` is beats per minute (40 to 200).
+
+The editor shows mistakes with their line numbers as you type, and Save stays off until the song
+reads cleanly.
+
 ## How it works
 
 - `src/audio/pitch.js` reads the mic stream and runs YIN pitch detection on a 2048-sample window,
@@ -80,6 +109,7 @@ src/audio/notes.js      note maths and random note picking
 src/audio/tone.js       note playback and reward chimes
 src/audio/pitch.js      mic input and pitch detection
 src/audio/phrases.js    tune shapes, keys and random tune picking
+src/songs.js            song text parser, key shifting and on-device song storage
 tests/                  unit tests
 .github/workflows/      GitHub Pages deploy
 ```

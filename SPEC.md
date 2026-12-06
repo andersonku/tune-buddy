@@ -185,3 +185,94 @@ at a time. Single-note mode stays exactly as it is and remains the default.
   Off by default. Turned on by a settings switch "Show details for grown-ups" (persisted)
   or `?debug` in the URL. Updates at most once per animation frame.
 - `?demo` must also work in tunes mode (the fake singer follows `game.current.midi`).
+
+## Part 3: my songs (words under the notes)
+
+A third mode, "My songs", for teaching a real song line by line with its words. The parent
+types the song in (words and notes from their own sheet music). Songs are stored only on
+the device (localStorage). Nothing song-specific ships in the repo except one built-in
+public-domain example, "Twinkle Twinkle Little Star" in G major. Do not add any other
+song's lyrics or melody to the repo.
+
+### Song text format (what the parent types)
+
+```
+title: Twinkle Twinkle Little Star
+from: G
+to: G
+tempo: 100
+
+G4 G4 D5 D5 E5 E5 D5:2
+Twin-kle twin-kle lit-tle star
+
+C5 C5 B4 B4 A4 A4 G4:2
+How I won-der what you are
+```
+
+- Header lines `key: value` at the top, all optional: `title`, `from` (key the notes are
+  written in), `to` (key to sing in), `tempo` (beats per minute, default 100, clamp 40 to 200),
+  `transpose` (integer semitones; used only when from/to are absent).
+  Transpose = shortest move from `from` to `to` (-6..+6), e.g. from Gb to G = +1.
+  Keys accept letters with #, b, ♯, ♭ (C, C#, Db, ..., B), case-insensitive.
+- Body: blocks separated by one or more blank lines. Each block is one song line:
+  row 1 = notes, row 2 = words.
+- Notes row tokens: `<letter><accidental?><octave>` with optional `:<beats>` (default 1;
+  allow 0.25 to 8, decimals ok). Accidentals: #, b, ♯, ♭. Rests: `r` or `r:<beats>` (played
+  as silence, not sung, consume no syllable).
+- Words row: split on spaces into words, then on hyphens into syllables. A hyphen stays on
+  the earlier syllable for display ("Twin-", "kle"). A lone `_` means "this note continues
+  the previous syllable" (displayed as "~"). Syllable count must equal sung-note count.
+- Comments: lines starting with `//` are ignored anywhere.
+- Lenient: extra spaces fine, Windows line endings fine, tabs fine.
+
+### src/songs.js (pure, runs in node; music owner)
+- `parseSong(text): { song, errors }`. `errors` is an array of `{ line, message }` with
+  1-based line numbers and kid-parent-friendly messages ("Line 7 has 7 notes but 6
+  syllables"). `song` is null when there are blocking errors, else:
+  `{ title, fromKey, toKey, transpose, tempo, lines: [ { notes: [ { midi, beats, syllable } ],
+  rests: [ { index, beats } ] } ] }` where `notes[].midi` is already transposed, `syllable` is
+  the display text, and `rests` gives each rest's position (the sung-note index it comes
+  before) for playback timing.
+- Warnings (non-blocking, in a separate `warnings` array, same shape): a line with more
+  than 12 sung notes ("long line: think about splitting it"), notes far outside a
+  kid range (below G3 or above E5 after transpose).
+- `songToText(song)` round-trips (parse(songToText(x)) gives the same notes/syllables).
+- `transposeText(text, semitones)` helper is NOT needed; the from/to header handles it.
+- `keyShift(fromKey, toKey): number` exported (shortest move, -6..+6; tie at 6 -> +6? use -6).
+- `EXAMPLE_SONG_TEXT` the Twinkle text (6 lines, G major, standard public-domain words).
+- Storage, with an injectable storage object for tests (default `globalThis.localStorage`,
+  every access in try/catch, never throws):
+  `loadSongs(storage?) -> Array<{ id, text, updatedAt }>`,
+  `saveSong({ id?, text }, storage?) -> id` (new id if missing),
+  `deleteSong(id, storage?)`. Key `tuneBuddy.songs.v1`. The example song is not stored; the
+  UI lists it as a read-only built-in that can be copied.
+
+### src/audio/tone.js addition (music owner)
+- `playPhrase(midis, { noteDuration, gap, onNote, durations, restsBefore })`: new optional
+  `durations` (seconds per note, same length as midis) overrides noteDuration per note, and
+  `restsBefore` (seconds of silence before note i, array or sparse object) inserts pauses.
+  Existing behaviour unchanged when both are absent. Gap between notes stays small (0.04 s)
+  when durations are given, so the line sounds legato like a song.
+
+### UI (UI owner)
+- Welcome "What to sing": add a third option "My songs".
+- Choosing My songs and tapping start goes to a **Songs** screen: list of saved songs
+  (title, number of lines, key) plus the built-in example (marked "Example"). Each row:
+  tap to sing; an Edit button. Buttons: "Add a song", Home.
+- **Song editor** screen: title shown, a big monospace textarea with the text format, a
+  short format help (collapsible) with a tiny example, two key pickers "Written in" and
+  "Sing in" that write `from:`/`to:` header lines into the text, and a live preview under
+  the textarea that shows parse errors (line number + message) or the first two lines as
+  chips with syllables. Save (disabled while errors), Delete (with confirm), Cancel.
+  Editing the example opens a copy. Keep the text exactly as typed when saving.
+- **Singing a song**: reuse the tunes sing screen and game (each song line = one tune;
+  `noteHoldMs` 600). Top label shows the song title and "in G major" (from `to`). Above the
+  buddy: the chips for the current line, each chip = note letter with the syllable printed
+  under it (syllable is the bigger, kid-readable text; letter smaller). Long lines wrap
+  onto two rows; chips shrink to fit 375 px wide (min 40 px). Playback uses the song's
+  tempo: duration = beats * 60 / tempo, with rests. The current syllable is highlighted as
+  it plays (karaoke) and while it is the target. "Hear the line" replays the line;
+  tapping a chip plays that note. Progress shows "Line 2 of 6".
+- Finished screen for a song: stars out of 3 x lines, one row per line showing the words,
+  and buttons "Sing it again", "Songs", Home.
+- `?demo` must work through a song.

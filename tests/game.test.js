@@ -365,3 +365,26 @@ test('tune mode: results are copies', () => {
   game.results[0].notes.push(99);
   assert.deepEqual(game.results[0].notes, [60, 62, 60]);
 });
+
+test('tune mode: current.tune passes the caller\'s tune object through (null in single mode)', () => {
+  const lines = [
+    { notes: [67, 67, 74], syllables: ['Hel-', 'lo', 'friend'] },
+    { notes: [72, 71], syllables: ['bye', 'now'] },
+  ];
+  const game = createGame({ tunes: lines, noteHoldMs: 600 });
+  assert.equal(game.holdMs, 600);
+  assert.equal(game.current.tune, lines[0]);
+  assert.deepEqual(game.current.tune.syllables, ['Hel-', 'lo', 'friend']);
+  game.listen(0);
+  const { out } = singNote(game, 0);
+  assert.equal(out, 'note');
+  assert.equal(game.current.tune, lines[0]); // same line while its notes are sung
+  game.skip();
+  game.next();
+  assert.equal(game.current.tune, lines[1]);
+  game.skip();
+  game.next();
+  assert.equal(game.phase, 'finished');
+  assert.equal(game.current.tune, null);
+  assert.equal(createGame({ notes: NOTES }).current.tune, null);
+});

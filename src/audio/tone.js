@@ -16,6 +16,8 @@ const ATTACK = 0.03; // seconds, linear ramp up
 const DECAY_TAU = 0.25; // time constant from peak to sustain level
 const RELEASE_TAU = 0.08; // natural end: ~6 tau to silence (~0.5 s)
 const STOP_TAU = 0.03; // early stop: fast but click-free fade
+const PHRASE_GAP = 0.08; // playPhrase silence between notes (little tunes)
+const SONG_GAP = 0.04; // playPhrase gap inside each note's slot when durations are given
 const OCTAVE_MIX = 0.15; // sine an octave up, relative to the triangle
 const TRI_MIX = 0.87; // keeps triangle + octave peak near PEAK
 
@@ -202,12 +204,22 @@ export function playNote(midi, { duration = 1.5, sustain = false } = {}) {
  * Play `midis` in sequence with the same soft voice as playNote. Notes are
  * scheduled on the AudioContext clock: each lasts `noteDuration` seconds
  * (plus its release tail) and the next starts `gap` seconds after that.
+ *
+ * Songs: `durations` (seconds per note, same order as midis) gives each note
+ * its own time slot, so a song keeps its tempo: note i starts, sounds for
+ * durations[i] - gap (gap defaults to 0.04 s here, for a legato line) and
+ * the next note starts durations[i] after it. A missing or bad entry falls
+ * back to noteDuration. `restsBefore` (seconds of silence before note i, an
+ * array or a sparse object like { 3: 0.6 }) delays note i and everything
+ * after it. Rests after the last note are not played. With neither option
+ * the timing is exactly as before.
+ *
  * `onNote(index)` is called (from a timer aligned to the context clock) as
  * each note starts, so the UI can light up chips. Starting any new playback
  * (playNote / playPhrase) stops this one. `done` resolves after the last
  * note's release, or as soon as stop() is called.
  */
-export function playPhrase(midis, { noteDuration = 0.6, gap = 0.08, onNote } = {}) {
+export function playPhrase(midis, { noteDuration = 0.6, gap, onNote, durations, restsBefore } = {}) {
   if (currentPlayback) currentPlayback.stop();
 
   const list = Array.isArray(midis) ? midis : [];
@@ -215,7 +227,20 @@ export function playPhrase(midis, { noteDuration = 0.6, gap = 0.08, onNote } = {
   if (!ctx) return silentHandle();
 
   const t0 = ctx.currentTime + 0.05;
-  const step = Math.max(noteDuration, ATTACK + 0.05) + Math.max(gap, 0);
+  const minHold = ATTACK + 0.05;
+  const perNote = durations != null && typeof durations === 'object';
+  const space = Math.max(Number(gap ?? (perNote ? SONG_GAP : PHRASE_GAP)) || 0, 0);
+  const positive = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+  // { hold, step } for note i: how long it sounds, and when the next one starts.
+  const timing = (i) => {
+    if (!perNote) {
+      const hold = Math.max(noteDuration, minHold);
+      return { hold: noteDuration, step: hold + space };
+    }
+    const slot = positive(durations[i]) || Math.max(noteDuration, minHold) + space;
+    const hold = Math.max(slot - space, minHold);
+    return { hold, step: Math.max(slot, hold + space) };
+  };
 
   const out = createOut(ctx);
   const allNodes = [out];
@@ -223,9 +248,12 @@ export function playPhrase(midis, { noteDuration = 0.6, gap = 0.08, onNote } = {
   const starts = [];
   let endAt = t0;
   let lastNote = null;
+  let cursor = t0;
   list.forEach((midi, i) => {
-    const startAt = t0 + i * step;
-    lastNote = scheduleNote(ctx, midiToFreq(midi), out, startAt, noteDuration);
+    const startAt = cursor + (restsBefore ? positive(restsBefore[i]) : 0);
+    const { hold, step } = timing(i);
+    cursor = startAt + step;
+    lastNote = scheduleNote(ctx, midiToFreq(midi), out, startAt, hold);
     starts.push(startAt);
     oscillators.push(...lastNote.oscillators);
     allNodes.push(...lastNote.nodes);

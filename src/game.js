@@ -8,6 +8,8 @@
 // (under 250 ms) freeze it, longer gaps drain it at half speed too. Nothing ever hard-resets.
 // In tune mode each note needs a shorter hold (noteHoldMs). Passing a note that is not the last
 // moves on to the next one: the phase stays 'listening' and update() returns 'note' for that frame.
+// current.tune is the tune object the current item came from (tune mode; null otherwise), so extra
+// fields the caller put on it (e.g. a song line's syllables) come back with every snapshot.
 
 export const TOLERANCE = Object.freeze({ easy: 50, normal: 35, tricky: 20 });
 
@@ -62,6 +64,9 @@ export function createGame({
 } = {}) {
   const tuneMode = tunes != null;
   const items = toItems(notes, tunes); // each item is an array of midi notes
+  // Tune mode: the caller's tune objects, passed through untouched as current.tune so the UI can
+  // read per-item metadata (key name, a song line's syllables) from the same snapshot.
+  const sources = tuneMode ? tunes.slice() : null;
   const needMs = tuneMode ? noteHoldMs : holdMs; // hold needed per note
   const results = [];
   let tolerance = toleranceCents;
@@ -95,6 +100,7 @@ export function createGame({
       index,
       midi: item ? item[noteIndex] : null,
       notes: item ? item.slice() : [],
+      tune: item && sources ? sources[index] : null,
       noteIndex,
       phase,
       progress: Math.min(1, held / needMs),
